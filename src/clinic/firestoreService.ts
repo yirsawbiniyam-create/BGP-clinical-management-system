@@ -163,10 +163,29 @@ export async function bootstrapClinicAdminIfMissing(): Promise<void> {
   }
 }
 
+const ASSETS_CACHE_KEY = 'bgr_clinic_assets_cache_v1';
+const ASSETS_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
+
+export function clearClinicAssetsCache(): void {
+  try {
+    localStorage.removeItem(ASSETS_CACHE_KEY);
+  } catch {}
+}
+
 /**
- * Fetches branding assets from bgp-cms first, falling back to bg-police-id-system for Police logos/flags.
+ * Fetches branding assets from local cache first, then bgp-cms, falling back to bg-police-id-system.
  */
 export async function fetchClinicAssets(): Promise<ClinicAssets> {
+  try {
+    const raw = localStorage.getItem(ASSETS_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { savedAt: number; data: ClinicAssets };
+      if (parsed?.data && Date.now() - Number(parsed.savedAt || 0) < ASSETS_CACHE_TTL_MS) {
+        return parsed.data;
+      }
+    }
+  } catch {}
+
   const keys: (keyof ClinicAssets)[] = ['police_logo', 'health_logo', 'bgr_flag', 'eth_flag'];
   const result: ClinicAssets = {};
   await Promise.all(
@@ -186,6 +205,16 @@ export async function fetchClinicAssets(): Promise<ClinicAssets> {
       } catch {}
     })
   );
+
+  try {
+    if (Object.keys(result).length > 0) {
+      localStorage.setItem(
+        ASSETS_CACHE_KEY,
+        JSON.stringify({ savedAt: Date.now(), data: result })
+      );
+    }
+  } catch {}
+
   return result;
 }
 
@@ -435,6 +464,9 @@ export async function dispenseInventoryStock(
       const current = Number(data.quantity || 0);
       if (expiryInfo.status === 'expired') {
         return { success: false, remaining: current, reason: 'expired' };
+      }
+      if (expiryInfo.status === 'expiring_soon') {
+        return { success: false, remaining: current, reason: 'expiring_soon' };
       }
       if (current <= 0) {
         return { success: false, remaining: 0, reason: 'out_of_stock' };

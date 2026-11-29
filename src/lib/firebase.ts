@@ -19,7 +19,7 @@ try {
   firestoreDb = initializeFirestore(
     app,
     {
-      experimentalForceLongPolling: true,
+      experimentalAutoDetectLongPolling: true,
       localCache: persistentLocalCache({
         tabManager: persistentMultipleTabManager()
       })
@@ -50,7 +50,7 @@ let secondaryDb: Firestore;
 try {
   secondaryDb = initializeFirestore(
     policeIdApp,
-    { experimentalForceLongPolling: true },
+    { experimentalAutoDetectLongPolling: true },
     "(default)"
   );
 } catch {

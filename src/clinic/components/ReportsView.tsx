@@ -9,12 +9,9 @@ import {
   Loader2,
   Presentation,
   Printer,
-  Send
+  Send,
+  BookOpen
 } from 'lucide-react';
-import * as XLSX from 'xlsx';
-import PptxGenJS from 'pptxgenjs';
-import html2canvas from 'html2canvas';
-import { jsPDF } from 'jspdf';
 import {
   ClinicAssets,
   ClinicAttendance,
@@ -38,6 +35,7 @@ interface ReportsViewProps {
   assets: ClinicAssets;
   currentUser: ClinicUser;
   lang: LangMode;
+  onOpenSystemDoc?: () => void;
 }
 
 export const ReportsView: React.FC<ReportsViewProps> = ({
@@ -48,7 +46,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   attendanceLogs,
   assets,
   currentUser,
-  lang
+  lang,
+  onOpenSystemDoc
 }) => {
   const t = (am: string, en: string) => (lang === 'am' ? am : en);
   const today = todayDateKey();
@@ -245,9 +244,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   };
 
   // 2. Export Excel (.xlsx)
-  const handleExportExcel = () => {
+  const handleExportExcel = async () => {
     setExporting('excel');
     try {
+      const XLSX = await import('xlsx');
       const wb = XLSX.utils.book_new();
       const summarySheet = XLSX.utils.json_to_sheet([
         { Metric: 'Report Period Start', Value: startDate },
@@ -338,6 +338,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const handleExportPptx = async () => {
     setExporting('pptx');
     try {
+      const { default: PptxGenJS } = await import('pptxgenjs');
       const pptx = new PptxGenJS();
       pptx.layout = 'LAYOUT_16x9';
 
@@ -440,6 +441,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     if (!pdfContainerRef.current) return;
     setExporting('pdf');
     try {
+      const [{ default: html2canvas }, { jsPDF }] = await Promise.all([
+        import('html2canvas'),
+        import('jspdf')
+      ]);
       const canvas = await html2canvas(pdfContainerRef.current, {
         scale: 2,
         useCORS: true,
@@ -520,6 +525,16 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {onOpenSystemDoc && (
+              <button
+                type="button"
+                onClick={onOpenSystemDoc}
+                className="px-3.5 py-1.5 rounded-lg bg-[#0B1B3A] hover:bg-[#132954] text-[#fef08a] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <BookOpen size={14} />
+                {t('የሲስተሙ ሙሉ ሰነድ (PPT & PDF)', 'Full System Doc (PPT & PDF)')}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setPreset(1)}

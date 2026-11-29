@@ -1,10 +1,11 @@
-import React, { Component, ErrorInfo, ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Component, ErrorInfo, ReactNode, Suspense, lazy, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
   ArrowLeft,
   BarChart3,
   Bell,
+  BookOpen,
   Calendar,
   CheckCheck,
   ClipboardList,
@@ -38,6 +39,7 @@ import {
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
   setDoc,
   updateDoc,
@@ -71,20 +73,72 @@ import {
   todayDateKey,
   verifyPassword
 } from './types';
-import { PatientRegistrationWizard } from './components/PatientRegistrationWizard';
-import { CardRoomView } from './components/CardRoomView';
-import { DoctorView } from './components/DoctorView';
-import { LabView } from './components/LabView';
-import { InjectionView } from './components/InjectionView';
-import { PharmacyInventoryView } from './components/PharmacyInventoryView';
-import { LiveQueueScreen } from './components/LiveQueueScreen';
-import { AttendanceDutyView } from './components/AttendanceDutyView';
-import { PatientHistoryPortal } from './components/PatientHistoryPortal';
-import { AdminSettingsView } from './components/AdminSettingsView';
-import { QuickQRScannerOverlay } from './components/QuickQRScannerOverlay';
-import { ReportsView } from './components/ReportsView';
-import { AssistantDepartment, ClinicalAssistantPanel } from './components/ClinicalAssistantPanel';
+import type { AssistantDepartment } from './components/ClinicalAssistantPanel';
 import loginLandscapeBg from '../assets/images/login_green_sea_landscape_1795947537582.jpg';
+
+const PatientRegistrationWizard = lazy(() =>
+  import('./components/PatientRegistrationWizard').then((m) => ({
+    default: m.PatientRegistrationWizard
+  }))
+);
+const CardRoomView = lazy(() =>
+  import('./components/CardRoomView').then((m) => ({ default: m.CardRoomView }))
+);
+const DoctorView = lazy(() =>
+  import('./components/DoctorView').then((m) => ({ default: m.DoctorView }))
+);
+const LabView = lazy(() =>
+  import('./components/LabView').then((m) => ({ default: m.LabView }))
+);
+const InjectionView = lazy(() =>
+  import('./components/InjectionView').then((m) => ({ default: m.InjectionView }))
+);
+const PharmacyInventoryView = lazy(() =>
+  import('./components/PharmacyInventoryView').then((m) => ({
+    default: m.PharmacyInventoryView
+  }))
+);
+const LiveQueueScreen = lazy(() =>
+  import('./components/LiveQueueScreen').then((m) => ({ default: m.LiveQueueScreen }))
+);
+const AttendanceDutyView = lazy(() =>
+  import('./components/AttendanceDutyView').then((m) => ({
+    default: m.AttendanceDutyView
+  }))
+);
+const PatientHistoryPortal = lazy(() =>
+  import('./components/PatientHistoryPortal').then((m) => ({
+    default: m.PatientHistoryPortal
+  }))
+);
+const AdminSettingsView = lazy(() =>
+  import('./components/AdminSettingsView').then((m) => ({ default: m.AdminSettingsView }))
+);
+const QuickQRScannerOverlay = lazy(() =>
+  import('./components/QuickQRScannerOverlay').then((m) => ({
+    default: m.QuickQRScannerOverlay
+  }))
+);
+const ReportsView = lazy(() =>
+  import('./components/ReportsView').then((m) => ({ default: m.ReportsView }))
+);
+const ClinicalAssistantPanel = lazy(() =>
+  import('./components/ClinicalAssistantPanel').then((m) => ({
+    default: m.ClinicalAssistantPanel
+  }))
+);
+const SystemDocumentationView = lazy(() =>
+  import('./components/SystemDocumentationView').then((m) => ({
+    default: m.SystemDocumentationView
+  }))
+);
+
+const LazyPanelFallback: React.FC = () => (
+  <div className="min-h-[240px] bg-white border border-slate-200 rounded-2xl flex flex-col items-center justify-center gap-2.5 text-slate-500">
+    <Loader2 size={28} className="animate-spin text-[#0B1B3A]" />
+    <span className="text-xs font-bold">በመጫን ላይ... / Loading workspace...</span>
+  </div>
+);
 
 const SESSION_STORAGE_KEY = 'bgr_clinic_session_v1';
 const LOGIN_GUARD_STORAGE_KEY = 'bgr_clinic_login_guard_v1';
@@ -253,36 +307,43 @@ export function ClinicApp() {
   const initialNotifLoadedRef = useRef(false);
   const seenNotifIdsRef = useRef<Set<string>>(new Set());
 
-  // Initial bootstrap & session restoration
+  // Initial bootstrap & session restoration (parallelized for fast startup on slow networks)
   useEffect(() => {
     let cancelled = false;
     const init = async () => {
       try {
-        await testFirestoreConnection();
-        await bootstrapClinicAdminIfMissing();
-        const loadedAssets = await fetchClinicAssets();
-        if (!cancelled) setAssets(loadedAssets);
+        void testFirestoreConnection();
 
-        const rawSession = localStorage.getItem(SESSION_STORAGE_KEY);
-        if (rawSession) {
+        const restoreSession = async () => {
+          const rawSession = localStorage.getItem(SESSION_STORAGE_KEY);
+          if (!rawSession) return;
           const parsed = JSON.parse(rawSession) as ClinicUser;
-          if (parsed?.id && parsed?.role) {
-            const uid = await ensureAnonymousFirebaseAuth();
-            await setDoc(doc(db, 'profiles', uid), {
-              email: `${parsed.username_lower}@clinic.bgrpolice.local`,
-              username: parsed.username,
-              role: parsed.role,
-              active: true,
-              user_doc_id: parsed.id,
-              department: parsed.department || parsed.role,
-              last_login: new Date().toISOString()
-            });
-            if (!cancelled) {
-              setCurrentUser(parsed);
-              setProfileReady(true);
-            }
+          if (!parsed?.id || !parsed?.role) return;
+          const uid = await ensureAnonymousFirebaseAuth();
+          await setDoc(doc(db, 'profiles', uid), {
+            email: `${parsed.username_lower}@clinic.bgrpolice.local`,
+            username: parsed.username,
+            role: parsed.role,
+            active: true,
+            user_doc_id: parsed.id,
+            department: parsed.department || parsed.role,
+            last_login: new Date().toISOString()
+          });
+          if (!cancelled) {
+            setCurrentUser(parsed);
+            setProfileReady(true);
           }
-        }
+        };
+
+        const [loadedAssets] = await Promise.all([
+          fetchClinicAssets(),
+          bootstrapClinicAdminIfMissing().catch((e) =>
+            console.warn('Bootstrap notice:', e)
+          ),
+          restoreSession()
+        ]);
+
+        if (!cancelled) setAssets(loadedAssets);
       } catch (e) {
         console.warn('Clinic init warning:', e);
         localStorage.removeItem(SESSION_STORAGE_KEY);
@@ -318,7 +379,7 @@ export function ClinicApp() {
 
     unsubs.push(
       onSnapshot(
-        collection(db, 'clinic_visits'),
+        query(collection(db, 'clinic_visits'), orderBy('created_at', 'desc'), limit(250)),
         (snap) => {
           const rows = snap.docs.map(
             (d) => ({ id: d.id, ...(d.data() as any) } as ClinicVisit)
@@ -374,7 +435,7 @@ export function ClinicApp() {
 
     unsubs.push(
       onSnapshot(
-        collection(db, 'clinic_attendance'),
+        query(collection(db, 'clinic_attendance'), orderBy('clock_in_at', 'desc'), limit(200)),
         (snap) => {
           const rows = snap.docs.map(
             (d) => ({ id: d.id, ...(d.data() as any) } as ClinicAttendance)
@@ -388,13 +449,13 @@ export function ClinicApp() {
 
     unsubs.push(
       onSnapshot(
-        collection(db, 'clinic_notifications'),
+        query(collection(db, 'clinic_notifications'), orderBy('created_at', 'desc'), limit(60)),
         (snap) => {
           const rows = snap.docs.map(
             (d) => ({ id: d.id, ...(d.data() as any) } as ClinicNotification)
           );
           rows.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
-          const recent = rows.slice(0, 80);
+          const recent = rows;
           setNotifications(recent);
 
           if (!initialNotifLoadedRef.current) {
@@ -422,7 +483,7 @@ export function ClinicApp() {
 
     unsubs.push(
       onSnapshot(
-        collection(db, 'clinic_consultations'),
+        query(collection(db, 'clinic_consultations'), orderBy('created_at', 'desc'), limit(80)),
         (snap) => {
           const rows = snap.docs.map(
             (d) => ({ id: d.id, ...(d.data() as any) } as ClinicConsultation)
@@ -723,7 +784,9 @@ export function ClinicApp() {
                 {lang === 'am' ? 'English' : 'አማርኛ'}
               </button>
             </div>
-            <PatientRegistrationWizard assets={assets} lang={lang} mode="self_qr" />
+            <Suspense fallback={<LazyPanelFallback />}>
+              <PatientRegistrationWizard assets={assets} lang={lang} mode="self_qr" />
+            </Suspense>
           </div>
         </div>
       </ClinicErrorBoundary>
@@ -733,12 +796,14 @@ export function ClinicApp() {
   if (pathname === '/attendance' || pathname.startsWith('/attendance/')) {
     return (
       <ClinicErrorBoundary>
-        <AttendanceDutyView
-          mode="standalone_qr"
-          assets={assets}
-          lang={lang}
-          onChangeLang={changeLang}
-        />
+        <Suspense fallback={<LazyPanelFallback />}>
+          <AttendanceDutyView
+            mode="standalone_qr"
+            assets={assets}
+            lang={lang}
+            onChangeLang={changeLang}
+          />
+        </Suspense>
       </ClinicErrorBoundary>
     );
   }
@@ -747,14 +812,16 @@ export function ClinicApp() {
     const cardNum = pathname.replace(/^\/card\/?/, '').split('/')[0] || '';
     return (
       <ClinicErrorBoundary>
-        <PatientHistoryPortal
-          initialCardNumber={decodeURIComponent(cardNum)}
-          standalone
-          lockedToInitialCard
-          assets={assets}
-          lang={lang}
-          onChangeLang={changeLang}
-        />
+        <Suspense fallback={<LazyPanelFallback />}>
+          <PatientHistoryPortal
+            initialCardNumber={decodeURIComponent(cardNum)}
+            standalone
+            lockedToInitialCard
+            assets={assets}
+            lang={lang}
+            onChangeLang={changeLang}
+          />
+        </Suspense>
       </ClinicErrorBoundary>
     );
   }
@@ -763,17 +830,19 @@ export function ClinicApp() {
     const cardNum = pathname.replace(/^\/my-card\/?/, '').split('/')[0] || '';
     return (
       <ClinicErrorBoundary>
-        <PatientHistoryPortal
-          initialCardNumber={decodeURIComponent(cardNum)}
-          standalone
-          requireVerification
-          assets={assets}
-          lang={lang}
-          onChangeLang={changeLang}
-          onBackToLogin={() => {
-            window.location.href = '/';
-          }}
-        />
+        <Suspense fallback={<LazyPanelFallback />}>
+          <PatientHistoryPortal
+            initialCardNumber={decodeURIComponent(cardNum)}
+            standalone
+            requireVerification
+            assets={assets}
+            lang={lang}
+            onChangeLang={changeLang}
+            onBackToLogin={() => {
+              window.location.href = '/';
+            }}
+          />
+        </Suspense>
       </ClinicErrorBoundary>
     );
   }
@@ -782,7 +851,9 @@ export function ClinicApp() {
     return (
       <ClinicErrorBoundary>
         <div className="min-h-screen bg-slate-100 p-4 sm:p-6">
-          <LiveQueueScreen assets={assets} lang={lang} />
+          <Suspense fallback={<LazyPanelFallback />}>
+            <LiveQueueScreen assets={assets} lang={lang} />
+          </Suspense>
         </div>
       </ClinicErrorBoundary>
     );
@@ -1136,6 +1207,12 @@ export function ClinicApp() {
       badge: upcomingAppointments.length
     },
     { id: 'reports', labelAm: 'አጠቃላይ ሪፖርት', labelEn: 'Reports & Export', icon: BarChart3 },
+    {
+      id: 'system_doc',
+      labelAm: 'የሲስተም ሙሉ ሰነድ (PPT/PDF)',
+      labelEn: 'Full System Doc (PPT/PDF)',
+      icon: BookOpen
+    },
     { id: 'live_screen', labelAm: 'ቀጥታ ወረፋ ስክሪን', labelEn: 'Live Queue Screen', icon: Monitor },
     { id: 'attendance', labelAm: 'አቴንዳንስ እና ዲዉቲ', labelEn: 'Attendance & Duty', icon: UserCheck },
     { id: 'history', labelAm: 'የታካሚ ታሪክ', labelEn: 'Patient History', icon: History },
@@ -1620,228 +1697,243 @@ export function ClinicApp() {
               </div>
             )}
 
-            {activeView === 'register' && (
-              <PatientRegistrationWizard
-                assets={assets}
-                lang={lang}
-                mode="card_room"
-                initialPoliceId={preselectedPoliceIdForReg}
-                onCompleteAndDispatch={(patient) => {
-                  setPreselectedPoliceIdForReg('');
-                  setPreselectedPatient(patient);
-                  navigateTo('card_room');
-                }}
-              />
-            )}
+            <Suspense fallback={<LazyPanelFallback />}>
+              {activeView === 'register' && (
+                <PatientRegistrationWizard
+                  assets={assets}
+                  lang={lang}
+                  mode="card_room"
+                  initialPoliceId={preselectedPoliceIdForReg}
+                  onCompleteAndDispatch={(patient) => {
+                    setPreselectedPoliceIdForReg('');
+                    setPreselectedPatient(patient);
+                    navigateTo('card_room');
+                  }}
+                />
+              )}
 
-            {activeView === 'card_room' && (
-              <CardRoomView
-                patients={patients}
-                visits={visits}
-                staffList={staffList}
-                assets={assets}
-                lang={lang}
-                currentUserName={currentUser.full_name}
-                preselectedPatient={preselectedPatient}
-                onGoRegister={() => navigateTo('register')}
-                onViewHistory={(cardNumber) => {
-                  setHistoryCardTarget(cardNumber);
-                  navigateTo('history');
-                }}
-                onOpenAssistant={openAssistantWithContext}
-              />
-            )}
+              {activeView === 'card_room' && (
+                <CardRoomView
+                  patients={patients}
+                  visits={visits}
+                  staffList={staffList}
+                  assets={assets}
+                  lang={lang}
+                  currentUserName={currentUser.full_name}
+                  preselectedPatient={preselectedPatient}
+                  onGoRegister={() => navigateTo('register')}
+                  onViewHistory={(cardNumber) => {
+                    setHistoryCardTarget(cardNumber);
+                    navigateTo('history');
+                  }}
+                  onOpenAssistant={openAssistantWithContext}
+                />
+              )}
 
-            {activeView === 'doctor' && (
-              <DoctorView
-                visits={visits}
-                inventory={inventory}
-                currentUserName={currentUser.full_name}
-                lang={lang}
-                onViewPatientHistory={(cardNumber) => {
-                  setHistoryCardTarget(cardNumber);
-                  navigateTo('history');
-                }}
-                onOpenAssistant={openAssistantWithContext}
-              />
-            )}
+              {activeView === 'doctor' && (
+                <DoctorView
+                  visits={visits}
+                  inventory={inventory}
+                  currentUserName={currentUser.full_name}
+                  lang={lang}
+                  onViewPatientHistory={(cardNumber) => {
+                    setHistoryCardTarget(cardNumber);
+                    navigateTo('history');
+                  }}
+                  onOpenAssistant={openAssistantWithContext}
+                />
+              )}
 
-            {activeView === 'lab' && (
-              <LabView
-                visits={visits}
-                currentUserName={currentUser.full_name}
-                lang={lang}
-                onOpenAssistant={openAssistantWithContext}
-              />
-            )}
+              {activeView === 'lab' && (
+                <LabView
+                  visits={visits}
+                  currentUserName={currentUser.full_name}
+                  lang={lang}
+                  onOpenAssistant={openAssistantWithContext}
+                />
+              )}
 
-            {activeView === 'injection' && (
-              <InjectionView
-                visits={visits}
-                currentUserName={currentUser.full_name}
-                lang={lang}
-                onOpenAssistant={openAssistantWithContext}
-              />
-            )}
+              {activeView === 'injection' && (
+                <InjectionView
+                  visits={visits}
+                  currentUserName={currentUser.full_name}
+                  lang={lang}
+                  onOpenAssistant={openAssistantWithContext}
+                />
+              )}
 
-            {activeView === 'pharmacy' && (
-              <PharmacyInventoryView
-                visits={visits}
-                inventory={inventory}
-                currentUserName={currentUser.full_name}
-                lang={lang}
-                onOpenAssistant={openAssistantWithContext}
-              />
-            )}
+              {activeView === 'pharmacy' && (
+                <PharmacyInventoryView
+                  visits={visits}
+                  inventory={inventory}
+                  currentUserName={currentUser.full_name}
+                  lang={lang}
+                  onOpenAssistant={openAssistantWithContext}
+                />
+              )}
 
-            {activeView === 'assistant' && (
-              <ClinicalAssistantPanel
-                currentUser={currentUser}
-                consultations={consultations}
-                lang={lang}
-                defaultDepartment={mapRoleToAssistantDept(currentUser.role)}
-              />
-            )}
+              {activeView === 'assistant' && (
+                <ClinicalAssistantPanel
+                  currentUser={currentUser}
+                  consultations={consultations}
+                  lang={lang}
+                  defaultDepartment={mapRoleToAssistantDept(currentUser.role)}
+                />
+              )}
 
-            {activeView === 'appointments' && (
-              <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-                <div className="px-4 py-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
-                  <div>
-                    <h2 className="text-sm font-extrabold text-[#0B1B3A]">
-                      {t('የታካሚዎች ቀጠሮ እና የተመላላሽ መርፌ ዝርዝር', 'Scheduled Appointments & Injection Follow-Ups')}
-                    </h2>
-                    <p className="text-xs text-slate-500">
-                      {t(
-                        'ቀጠሮ ያላቸው ታካሚዎች ሲመጡ በአንድ ጠቅታ ወደ ካርድ ክፍል ወይም ታሪክ ይግቡ',
-                        'Manage scheduled follow-up & repeat injection appointments'
-                      )}
-                    </p>
-                  </div>
-                  <span className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs font-bold tabular-nums">
-                    {upcomingAppointments.length}
-                  </span>
-                </div>
-
-                <div className="divide-y divide-slate-100">
-                  {upcomingAppointments.length === 0 ? (
-                    <div className="py-14 text-center text-xs text-slate-400">
-                      {t('አሁን የተያዘ ቀጠሮ የለም።', 'No scheduled appointments found.')}
+              {activeView === 'appointments' && (
+                <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+                  <div className="px-4 py-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                    <div>
+                      <h2 className="text-sm font-extrabold text-[#0B1B3A]">
+                        {t('የታካሚዎች ቀጠሮ እና የተመላላሽ መርፌ ዝርዝር', 'Scheduled Appointments & Injection Follow-Ups')}
+                      </h2>
+                      <p className="text-xs text-slate-500">
+                        {t(
+                          'ቀጠሮ ያላቸው ታካሚዎች ሲመጡ በአንድ ጠቅታ ወደ ካርድ ክፍል ወይም ታሪክ ይግቡ',
+                          'Manage scheduled follow-up & repeat injection appointments'
+                        )}
+                      </p>
                     </div>
-                  ) : (
-                    upcomingAppointments.map((v) => (
-                      <div
-                        key={v.id}
-                        className="p-4 flex flex-wrap items-center justify-between gap-3"
-                      >
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="px-2 py-0.5 rounded bg-[#0B1B3A] text-[#C89B2B] text-xs font-mono font-bold">
-                              #{v.card_number}
-                            </span>
-                            <span className="text-sm font-extrabold text-slate-900">
-                              {lang === 'am' ? v.patient_name_am : v.patient_name_en || v.patient_name_am}
-                            </span>
-                            {v.patient_relation !== 'self' && (
-                              <span className="text-xs text-slate-500">({v.patient_relation})</span>
-                            )}
-                          </div>
-                          <div className="text-xs text-slate-600 mt-1 flex flex-wrap gap-3">
-                            <span className="font-mono font-bold text-amber-800">
-                              {v.appointment?.date} {v.appointment?.time || ''}
-                            </span>
-                            <span>{v.appointment?.reason}</span>
-                            {v.appointment?.is_injection_followup && (
-                              <span className="px-2 py-0.5 rounded bg-rose-50 text-rose-700 font-bold">
-                                {t('ተመላላሽ መርፌ', 'Injection Follow-up')}
-                              </span>
-                            )}
-                          </div>
-                        </div>
+                    <span className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs font-bold tabular-nums">
+                      {upcomingAppointments.length}
+                    </span>
+                  </div>
 
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setHistoryCardTarget(v.card_number);
-                              navigateTo('history');
-                            }}
-                            className="min-h-[38px] px-3 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50"
-                          >
-                            {t('ታሪክ እይ', 'Patient History')}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const pat = patients.find((p) => p.card_number === v.card_number) || null;
-                              setPreselectedPatient(pat);
-                              navigateTo('card_room');
-                            }}
-                            className="min-h-[38px] px-3 rounded-xl bg-[#0B1B3A] text-white text-xs font-bold"
-                          >
-                            {t('ወደ ካርድ ክፍል አስገባ', 'Check-In')}
-                          </button>
-                        </div>
+                  <div className="divide-y divide-slate-100">
+                    {upcomingAppointments.length === 0 ? (
+                      <div className="py-14 text-center text-xs text-slate-400">
+                        {t('አሁን የተያዘ ቀጠሮ የለም።', 'No scheduled appointments found.')}
                       </div>
-                    ))
-                  )}
+                    ) : (
+                      upcomingAppointments.map((v) => (
+                        <div
+                          key={v.id}
+                          className="p-4 flex flex-wrap items-center justify-between gap-3"
+                        >
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="px-2 py-0.5 rounded bg-[#0B1B3A] text-[#C89B2B] text-xs font-mono font-bold">
+                                #{v.card_number}
+                              </span>
+                              <span className="text-sm font-extrabold text-slate-900">
+                                {lang === 'am' ? v.patient_name_am : v.patient_name_en || v.patient_name_am}
+                              </span>
+                              {v.patient_relation !== 'self' && (
+                                <span className="text-xs text-slate-500">({v.patient_relation})</span>
+                              )}
+                            </div>
+                            <div className="text-xs text-slate-600 mt-1 flex flex-wrap gap-3">
+                              <span className="font-mono font-bold text-amber-800">
+                                {v.appointment?.date} {v.appointment?.time || ''}
+                              </span>
+                              <span>{v.appointment?.reason}</span>
+                              {v.appointment?.is_injection_followup && (
+                                <span className="px-2 py-0.5 rounded bg-rose-50 text-rose-700 font-bold">
+                                  {t('ተመላላሽ መርፌ', 'Injection Follow-up')}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setHistoryCardTarget(v.card_number);
+                                navigateTo('history');
+                              }}
+                              className="min-h-[38px] px-3 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                            >
+                              {t('ታሪክ እይ', 'Patient History')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const pat = patients.find((p) => p.card_number === v.card_number) || null;
+                                setPreselectedPatient(pat);
+                                navigateTo('card_room');
+                              }}
+                              className="min-h-[38px] px-3 rounded-xl bg-[#0B1B3A] text-white text-xs font-bold"
+                            >
+                              {t('ወደ ካርድ ክፍል አስገባ', 'Check-In')}
+                            </button>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
 
-            {activeView === 'reports' && (
-              <ReportsView
-                patients={patients}
-                visits={visits}
-                inventory={inventory}
-                staffList={staffList}
-                attendanceLogs={attendanceLogs}
-                assets={assets}
-                currentUser={currentUser}
-                lang={lang}
-              />
-            )}
+              {activeView === 'reports' && (
+                <ReportsView
+                  patients={patients}
+                  visits={visits}
+                  inventory={inventory}
+                  staffList={staffList}
+                  attendanceLogs={attendanceLogs}
+                  assets={assets}
+                  currentUser={currentUser}
+                  lang={lang}
+                  onOpenSystemDoc={() => navigateTo('system_doc')}
+                />
+              )}
 
-            {activeView === 'live_screen' && (
-              <LiveQueueScreen assets={assets} lang={lang} />
-            )}
+              {activeView === 'system_doc' && (
+                <SystemDocumentationView
+                  assets={assets}
+                  patients={patients}
+                  visits={visits}
+                  inventory={inventory}
+                  staffList={staffList}
+                  currentUser={currentUser}
+                  lang={lang}
+                />
+              )}
 
-            {activeView === 'attendance' && (
-              <AttendanceDutyView
-                mode="full"
-                staffList={staffList}
-                dutyRoster={dutyRoster}
-                attendanceLogs={attendanceLogs}
-                assets={assets}
-                isAdmin={currentUser.role === 'Administrator'}
-                lang={lang}
-              />
-            )}
+              {activeView === 'live_screen' && (
+                <LiveQueueScreen assets={assets} lang={lang} />
+              )}
 
-            {activeView === 'history' && (
-              <PatientHistoryPortal
-                initialCardNumber={historyCardTarget}
-                patients={patients}
-                visits={visits}
-                assets={assets}
-                currentUserName={currentUser.full_name}
-                lang={lang}
-              />
-            )}
+              {activeView === 'attendance' && (
+                <AttendanceDutyView
+                  mode="full"
+                  staffList={staffList}
+                  dutyRoster={dutyRoster}
+                  attendanceLogs={attendanceLogs}
+                  assets={assets}
+                  isAdmin={currentUser.role === 'Administrator'}
+                  lang={lang}
+                />
+              )}
 
-            {activeView === 'admin' && currentUser.role === 'Administrator' && (
-              <AdminSettingsView
-                currentUser={currentUser}
-                clinicUsers={clinicUsers}
-                staffList={staffList}
-                assets={assets}
-                onAssetsUpdated={setAssets}
-                onCurrentUserUpdated={(updated) => {
-                  setCurrentUser(updated);
-                  localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(updated));
-                }}
-                lang={lang}
-              />
-            )}
+              {activeView === 'history' && (
+                <PatientHistoryPortal
+                  initialCardNumber={historyCardTarget}
+                  patients={patients}
+                  visits={visits}
+                  assets={assets}
+                  currentUserName={currentUser.full_name}
+                  lang={lang}
+                />
+              )}
+
+              {activeView === 'admin' && currentUser.role === 'Administrator' && (
+                <AdminSettingsView
+                  currentUser={currentUser}
+                  clinicUsers={clinicUsers}
+                  staffList={staffList}
+                  assets={assets}
+                  onAssetsUpdated={setAssets}
+                  onCurrentUserUpdated={(updated) => {
+                    setCurrentUser(updated);
+                    localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(updated));
+                  }}
+                  lang={lang}
+                />
+              )}
+            </Suspense>
           </main>
         </div>
 
@@ -1881,39 +1973,47 @@ export function ClinicApp() {
           </div>
         )}
 
-        <QuickQRScannerOverlay
-          open={quickScannerOpen}
-          onClose={() => setQuickScannerOpen(false)}
-          lang={lang}
-          patients={patients}
-          staffList={staffList}
-          onCheckInPatient={(patient) => {
-            setPreselectedPatient(patient);
-            navigateTo('card_room');
-          }}
-          onViewPatientHistory={(cardNumber) => {
-            setHistoryCardTarget(cardNumber);
-            navigateTo('history');
-          }}
-          onRegisterPoliceMember={(policeIdNumber) => {
-            setPreselectedPoliceIdForReg(policeIdNumber);
-            navigateTo('register');
-          }}
-          onOpenAttendancePage={() => navigateTo('attendance')}
-        />
+        {quickScannerOpen && (
+          <Suspense fallback={null}>
+            <QuickQRScannerOverlay
+              open={quickScannerOpen}
+              onClose={() => setQuickScannerOpen(false)}
+              lang={lang}
+              patients={patients}
+              staffList={staffList}
+              onCheckInPatient={(patient) => {
+                setPreselectedPatient(patient);
+                navigateTo('card_room');
+              }}
+              onViewPatientHistory={(cardNumber) => {
+                setHistoryCardTarget(cardNumber);
+                navigateTo('history');
+              }}
+              onRegisterPoliceMember={(policeIdNumber) => {
+                setPreselectedPoliceIdForReg(policeIdNumber);
+                navigateTo('register');
+              }}
+              onOpenAttendancePage={() => navigateTo('attendance')}
+            />
+          </Suspense>
+        )}
 
-        <ClinicalAssistantPanel
-          asModal
-          open={assistantModalOpen}
-          onClose={() => setAssistantModalOpen(false)}
-          currentUser={currentUser}
-          consultations={consultations}
-          lang={lang}
-          defaultDepartment={assistantDept}
-          prefillContext={assistantContext}
-          prefillCardNumber={assistantCardNumber}
-          prefillVisitId={assistantVisitId}
-        />
+        {assistantModalOpen && (
+          <Suspense fallback={null}>
+            <ClinicalAssistantPanel
+              asModal
+              open={assistantModalOpen}
+              onClose={() => setAssistantModalOpen(false)}
+              currentUser={currentUser}
+              consultations={consultations}
+              lang={lang}
+              defaultDepartment={assistantDept}
+              prefillContext={assistantContext}
+              prefillCardNumber={assistantCardNumber}
+              prefillVisitId={assistantVisitId}
+            />
+          </Suspense>
+        )}
       </div>
     </ClinicErrorBoundary>
   );

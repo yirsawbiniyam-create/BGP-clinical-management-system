@@ -58,14 +58,6 @@ export function PharmacyInventoryView({
   const [alertMsg, setAlertMsg] = useState<{ type: 'ok' | 'warn'; text: string } | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
-  // Near-expiry confirmation modal state
-  const [expiryConfirmTarget, setExpiryConfirmTarget] = useState<{
-    visit: ClinicVisit;
-    rx: PrescriptionItem;
-    item: ClinicInventoryItem;
-    daysRemaining: number;
-  } | null>(null);
-
   // Store Item Form
   const [nameAm, setNameAm] = useState('');
   const [nameEn, setNameEn] = useState('');
@@ -173,13 +165,19 @@ export function PharmacyInventoryView({
           Math.max(1, Number(rx.quantity || 1))
         );
         if (!res.success) {
-          if (res.reason === 'expired') {
+          if (res.reason === 'expired' || res.reason === 'expiring_soon') {
             setAlertMsg({
               type: 'warn',
-              text: t(
-                `ተከልክሏል! "${rx.item_name}" የአገልግሎት ጊዜው ስላለፈ ለታካሚ መስጠት አይቻልም።`,
-                `Blocked: "${rx.item_name}" has EXPIRED and cannot be dispensed.`
-              )
+              text:
+                res.reason === 'expired'
+                  ? t(
+                      `ተከልክሏል! "${rx.item_name}" የአገልግሎት ጊዜው ስላለፈ ለታካሚ መስጠት አይቻልም።`,
+                      `Blocked: "${rx.item_name}" has EXPIRED and cannot be dispensed.`
+                    )
+                  : t(
+                      `ተከልክሏል! "${rx.item_name}" በ30 ቀን ውስጥ ስለሚያበቃ ለታካሚ መስጠት ተከልክሏል።`,
+                      `Dispensing Prevented: "${rx.item_name}" expires within 30 days and cannot be dispensed.`
+                    )
             });
             setBusyKey(null);
             return;
@@ -263,12 +261,13 @@ export function PharmacyInventoryView({
         });
         return;
       }
-      if (exp.status === 'expiring_soon' && exp.daysRemaining !== null) {
-        setExpiryConfirmTarget({
-          visit: v,
-          rx,
-          item: invMatch,
-          daysRemaining: exp.daysRemaining
+      if (exp.status === 'expiring_soon') {
+        setAlertMsg({
+          type: 'warn',
+          text: t(
+            `ተከልክሏል! "${invMatch.name_am}" በ${exp.daysRemaining ?? 0} ቀን ውስጥ (${invMatch.expiry_date}) ስለሚያበቃ መስጠት አይቻልም።`,
+            `Dispensing Prevented: "${invMatch.name_en}" expires in ${exp.daysRemaining ?? 0} days (${invMatch.expiry_date}, within 30 days).`
+          )
         });
         return;
       }
@@ -481,27 +480,27 @@ export function PharmacyInventoryView({
         </div>
       </div>
 
-      {/* Expiry Date Alert Banner (Expired + Within 30 Days) */}
+      {/* Expiry Date Alert Banner (Expired + Within 30 Days — Dispensing Blocked) */}
       {(expiredItems.length > 0 || expiringSoonItems.length > 0) && (
-        <div className="p-4 rounded-2xl bg-red-50 border border-red-300 space-y-1.5">
+        <div className="p-4 rounded-2xl bg-red-50 border-2 border-red-400 space-y-1.5">
           <div className="text-xs font-black text-red-900 flex items-center gap-2">
             <CalendarClock size={16} className="text-red-600 shrink-0" />
             {t(
-              'የመድሀኒት አገልግሎት ጊዜ ማብቂያ ማስጠንቀቂያ (በ30 ቀን ውስጥ / ያለፈበት)',
-              'Expiry Date Alert (Expired or Within 30 Days)'
+              'የመድሀኒት አገልግሎት ጊዜ ማብቂያ ማስጠንቀቂያ — በ30 ቀን ውስጥ የሚያበቁ እና ጊዜያቸው ያለፈባቸው መስጠት ተከልክሏል',
+              'Expiry Warning: Medications Expired or Within 30 Days Highlighted in Red & Blocked from Dispensing'
             )}
           </div>
           {expiredItems.length > 0 && (
             <div className="text-xs text-red-800 font-bold">
-              {t('ጊዜያቸው ያለፈባቸው (መስጠት ተከልክሏል):', 'EXPIRED (Dispensing Blocked):')}{' '}
+              {t('ጊዜያቸው ያለፈባቸው (ተከልክሏል):', 'EXPIRED (Blocked):')}{' '}
               {expiredItems
                 .map((i) => `${i.name_am} (${i.expiry_date})`)
                 .join(' · ')}
             </div>
           )}
           {expiringSoonItems.length > 0 && (
-            <div className="text-xs text-red-700 font-semibold">
-              {t('በ30 ቀን ውስጥ የሚያበቁ:', 'Expiring ≤ 30 Days:')}{' '}
+            <div className="text-xs text-red-800 font-bold">
+              {t('በ30 ቀን ውስጥ የሚያበቁ (ተከልክሏል):', 'EXPIRING ≤ 30 DAYS (Dispensing Blocked):')}{' '}
               {expiringSoonItems
                 .map((i) => {
                   const d = getInventoryExpiryStatus(i.expiry_date).daysRemaining;
@@ -603,15 +602,15 @@ export function PharmacyInventoryView({
                         key={rx.id}
                         className={`p-3.5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
                           isRedExpiry
-                            ? 'bg-red-50 border-red-300'
+                            ? 'bg-red-50 border-2 border-red-400'
                             : 'bg-slate-50 border-slate-200'
                         }`}
                       >
                         <div className="text-xs space-y-1">
                           <div className="font-black text-slate-900 text-sm flex flex-wrap items-center gap-2">
-                            <span>{rx.item_name}</span>
+                            <span className={isRedExpiry ? 'text-red-900' : ''}>{rx.item_name}</span>
                             {isRedExpiry && invMatch?.expiry_date && (
-                              <span className="text-xs font-bold text-red-700 flex items-center gap-1">
+                              <span className="px-2 py-0.5 rounded-md bg-red-100 border border-red-300 text-xs font-extrabold text-red-800 flex items-center gap-1">
                                 <CalendarClock size={13} />
                                 {renderExpiryLabel(invMatch.expiry_date)} ({invMatch.expiry_date})
                               </span>
@@ -652,13 +651,18 @@ export function PharmacyInventoryView({
                             </div>
                           )}
 
-                          {isExpired && (
+                          {isRedExpiry && (
                             <div className="text-xs font-extrabold text-red-800 flex items-center gap-1">
                               <ShieldAlert size={13} />
-                              {t(
-                                'ይህ መድሀኒት ጊዜው ስላለፈበት ለታካሚ መስጠት አይቻልም!',
-                                'Dispensing blocked: medication is past its expiry date.'
-                              )}
+                              {isExpired
+                                ? t(
+                                    'ይህ መድሀኒት ጊዜው ስላለፈበት ለታካሚ መስጠት አይቻልም!',
+                                    'Dispensing blocked: medication is past its expiry date.'
+                                  )
+                                : t(
+                                    'ይህ መድሀኒት በ30 ቀን ውስጥ ስለሚያበቃ ለታካሚ መስጠት ተከልክሏል!',
+                                    'Dispensing blocked: medication expires within 30 days.'
+                                  )}
                             </div>
                           )}
                         </div>
@@ -680,19 +684,19 @@ export function PharmacyInventoryView({
                             <>
                               <button
                                 type="button"
-                                disabled={busyKey === `${v.id}_${rx.id}` || isExpired}
+                                disabled={busyKey === `${v.id}_${rx.id}` || isRedExpiry}
                                 onClick={() => handleDispenseClick(v, rx, invMatch)}
-                                className={`px-3 py-2 rounded-xl text-white text-xs font-bold flex items-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
-                                  exp.status === 'expiring_soon'
-                                    ? 'bg-red-700 hover:bg-red-800'
+                                className={`px-3 py-2 rounded-xl text-white text-xs font-bold flex items-center gap-1 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
+                                  isRedExpiry
+                                    ? 'bg-red-700'
                                     : 'bg-emerald-700 hover:bg-emerald-800'
                                 }`}
                               >
-                                <Check size={14} />
+                                {isRedExpiry ? <ShieldAlert size={14} /> : <Check size={14} />}
                                 {isExpired
                                   ? t('ተከልክሏል (Expired)', 'Blocked (Expired)')
-                                  : exp.status === 'expiring_soon'
-                                    ? t('በማስጠንቀቂያ ስጥ', 'Warn & Dispense')
+                                  : isRedExpiry
+                                    ? t('ተከልክሏል (≤ 30 ቀን)', 'Blocked (≤ 30d Expiry)')
                                     : t('ሰጥቻለሁ (ራይት)', 'Dispense ✓')}
                               </button>
                               <button
@@ -942,7 +946,7 @@ export function PharmacyInventoryView({
                             </span>
                           ) : exp.status === 'expiring_soon' ? (
                             <span className="text-red-700 font-black">
-                              {t('≤ 30 ቀን ማስጠንቀቂያ', 'EXPIRING ≤ 30 DAYS')}
+                              {t('≤ 30 ቀን — መስጠት ተከልክሏል', 'EXPIRING ≤ 30d (BLOCKED)')}
                             </span>
                           ) : null}
                           {item.quantity <= 0 ? (
@@ -975,76 +979,6 @@ export function PharmacyInventoryView({
                 )}
               </tbody>
             </table>
-          </div>
-        </div>
-      )}
-
-      {/* Near-Expiry Dispensing Confirmation Warning Modal */}
-      {expiryConfirmTarget && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-[190] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
-        >
-          <div className="max-w-md w-full bg-white border border-red-300 rounded-2xl shadow-2xl overflow-hidden">
-            <div className="bg-red-700 text-white px-5 py-4 flex items-center gap-2.5">
-              <CalendarClock size={20} />
-              <h3 className="text-sm font-extrabold">
-                {t('የመድሀኒት ጊዜ ማብቂያ ማስጠንቀቂያ (≤ 30 ቀን)', 'Near-Expiry Medication Warning')}
-              </h3>
-            </div>
-            <div className="p-5 space-y-4 text-xs text-slate-700">
-              <p className="font-bold text-red-900 text-sm">
-                {expiryConfirmTarget.item.name_am} ({expiryConfirmTarget.item.name_en})
-              </p>
-              <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 space-y-1">
-                <div>
-                  {t('የሚያበቃበት ቀን', 'Expiry Date')}:{' '}
-                  <strong className="font-mono text-red-800">
-                    {expiryConfirmTarget.item.expiry_date}
-                  </strong>
-                </div>
-                <div>
-                  {t('የቀሩ ቀናት', 'Days Remaining')}:{' '}
-                  <strong className="font-mono text-red-800 tabular-nums">
-                    {expiryConfirmTarget.daysRemaining === 0
-                      ? t('ዛሬ ያበቃል', 'Expires Today (0 days)')
-                      : `${expiryConfirmTarget.daysRemaining} ${t('ቀናት', 'days')}`}
-                  </strong>
-                </div>
-                {expiryConfirmTarget.item.batch_number && (
-                  <div>
-                    Batch: <strong className="font-mono">{expiryConfirmTarget.item.batch_number}</strong>
-                  </div>
-                )}
-              </div>
-              <p className="text-slate-600 leading-relaxed">
-                {t(
-                  'ይህ መድሀኒት በ30 ቀን ውስጥ የሚያበቃ ስለሆነ የህክምናው ቆይታ ከማብቂያው ቀን በፊት መጠናቀቁን ያረጋግጡ። ለመስጠት እርግጠኛ ነዎት?',
-                  'This item expires within 30 days. Verify the treatment course finishes before expiry before dispensing.'
-                )}
-              </p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setExpiryConfirmTarget(null)}
-                  className="min-h-[44px] px-4 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-50 text-xs font-bold"
-                >
-                  {t('ተመለስ / ሰርዝ', 'Cancel')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const target = expiryConfirmTarget;
-                    setExpiryConfirmTarget(null);
-                    executeDispenseItem(target.visit, target.rx, 'given');
-                  }}
-                  className="min-h-[44px] px-4 rounded-xl bg-red-700 hover:bg-red-800 text-white text-xs font-extrabold"
-                >
-                  {t('አረጋግጬ ስጥ', 'Confirm & Dispense')}
-                </button>
-              </div>
-            </div>
           </div>
         </div>
       )}

@@ -21,6 +21,7 @@ export type ClinicView =
   | 'attendance'
   | 'history'
   | 'reports'
+  | 'system_doc'
   | 'assistant'
   | 'admin';
 

@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { doc, setDoc, updateDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
-import { OperationType, handleFirestoreError } from '../firestoreService';
+import { OperationType, clearClinicAssetsCache, handleFirestoreError } from '../firestoreService';
 import {
   ClinicAssets,
   ClinicRole,
@@ -163,6 +163,7 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
         value: compressed,
         updated_at: new Date().toISOString()
       });
+      clearClinicAssetsCache();
       onAssetsUpdated({
         ...assets,
         [assetKey]: compressed
