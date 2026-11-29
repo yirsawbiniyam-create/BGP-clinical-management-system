@@ -1,0 +1,594 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // DEFAULT DENY
+    // ===============================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ===============================================================
+    // Global Primitives
+    // ===============================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isRealAuthSuperAdmin() {
+      return isSignedIn() &&
+        request.auth.token.firebase.sign_in_provider != 'anonymous' && (
+          request.auth.token.get('email', '').lower() == 'policeregion551@gmail.com' ||
+          request.auth.token.get('email', '').lower() == 'yirsawbiniyam@gmail.com'
+        );
+    }
+
+    function hasValidProfile() {
+      return isSignedIn() && exists(/databases/$(database)/documents/profiles/$(request.auth.uid));
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data;
+    }
+
+    function isSuperAdmin() {
+      return isRealAuthSuperAdmin() || (
+        hasValidProfile() &&
+        getUserData().get('active', false) == true &&
+        getUserData().get('role', '') == 'Administrator' && (
+          getUserData().get('email', '').lower() == 'policeregion551@gmail.com' ||
+          getUserData().get('email', '').lower() == 'yirsawbiniyam@gmail.com'
+        )
+      );
+    }
+
+    function isActive() {
+      return isSuperAdmin() || (
+        hasValidProfile() &&
+        getUserData().get('active', false) == true
+      );
+    }
+
+    function isAdmin() {
+      return isSuperAdmin() || (
+        isActive() &&
+        getUserData().get('role', '') == 'Administrator'
+      );
+    }
+
+    function isApprover() {
+      return isAdmin() || (
+        isActive() &&
+        getUserData().get('role', '') == 'Approver'
+      );
+    }
+
+    function isDataEntry() {
+      return isAdmin() || (
+        isActive() &&
+        getUserData().get('role', '') == 'Data Entry'
+      );
+    }
+
+    function isClinicStaff() {
+      return isAdmin() || (
+        isActive() &&
+        getUserData().get('role', '') in ['CardRoom', 'Doctor', 'Lab', 'Pharmacy', 'Injection', 'Approver', 'Data Entry']
+      );
+    }
+
+    function isAuthorizedPrinter() {
+      return isAdmin() || isApprover() || isDataEntry() || isClinicStaff();
+    }
+
+    function currentUserEmail() {
+      return request.auth.token.get('email', '') != ''
+        ? request.auth.token.get('email', '').lower()
+        : (hasValidProfile() ? getUserData().get('email', '').lower() : '');
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+
+    function isValidProfileDoc(data) {
+      return data.keys().hasAll(['email', 'username', 'role', 'active', 'last_login']) &&
+        data.keys().hasOnly(['email', 'username', 'role', 'active', 'last_login', 'user_doc_id', 'department']) &&
+        data.email is string && data.email.size() <= 200 &&
+        data.username is string && data.username.size() > 0 && data.username.size() <= 120 &&
+        data.role in ['Administrator', 'Approver', 'Data Entry', 'Viewer', 'CardRoom', 'Doctor', 'Lab', 'Pharmacy', 'Injection'] &&
+        data.active is bool &&
+        data.last_login is string && data.last_login.size() <= 64 &&
+        (
+          isRealAuthSuperAdmin() ||
+          (
+            data.keys().hasAll(['user_doc_id']) &&
+            isValidId(data.user_doc_id) &&
+            (
+              (
+                exists(/databases/$(database)/documents/users/$(data.user_doc_id)) &&
+                get(/databases/$(database)/documents/users/$(data.user_doc_id)).data.get('active', true) == true &&
+                get(/databases/$(database)/documents/users/$(data.user_doc_id)).data.role == data.role
+              ) ||
+              (
+                exists(/databases/$(database)/documents/clinic_users/$(data.user_doc_id)) &&
+                get(/databases/$(database)/documents/clinic_users/$(data.user_doc_id)).data.get('active', true) == true &&
+                get(/databases/$(database)/documents/clinic_users/$(data.user_doc_id)).data.role == data.role
+              )
+            )
+          )
+        );
+    }
+
+    // ===============================================================
+    // Police ID Validation Helpers
+    // ===============================================================
+    function allowedIdKeys() {
+      return [
+        'id_number', 'full_name_am', 'full_name_en', 'rank_am', 'rank_en',
+        'responsibility_am', 'responsibility_en', 'phone', 'photo_url',
+        'blood_type', 'badge_number', 'fayda_number', 'gender', 'complexion',
+        'height', 'emergency_contact_name', 'emergency_contact_phone',
+        'commissioner_signature', 'member_signature', 'issued_at', 'expires_at',
+        'created_at', 'updated_at', 'deleted', 'deleted_at', 'status',
+        'is_registered', 'approved_by', 'approved_at', 'correction_note',
+        'reviewed_by', 'reviewed_at', 'resubmitted', 'resubmitted_at',
+        'created_by_email'
+      ];
+    }
+
+    function isValidIdRecordFields(data) {
+      return data.keys().hasAll(['id_number', 'status']) &&
+        data.id_number is string && data.id_number.size() > 0 && data.id_number.size() <= 64 &&
+        data.status in ['pending', 'needs_correction', 'approved', 'rejected'] &&
+        (!('full_name_am' in data) || data.full_name_am == null || (data.full_name_am is string && data.full_name_am.size() <= 200)) &&
+        (!('full_name_en' in data) || data.full_name_en == null || (data.full_name_en is string && data.full_name_en.size() <= 200)) &&
+        (!('rank_am' in data) || data.rank_am == null || (data.rank_am is string && data.rank_am.size() <= 140)) &&
+        (!('rank_en' in data) || data.rank_en == null || (data.rank_en is string && data.rank_en.size() <= 140)) &&
+        (!('responsibility_am' in data) || data.responsibility_am == null || (data.responsibility_am is string && data.responsibility_am.size() <= 200)) &&
+        (!('responsibility_en' in data) || data.responsibility_en == null || (data.responsibility_en is string && data.responsibility_en.size() <= 200)) &&
+        (!('phone' in data) || data.phone == null || (data.phone is string && data.phone.size() <= 40)) &&
+        (!('fayda_number' in data) || data.fayda_number == null || (data.fayda_number is string && data.fayda_number.size() <= 64)) &&
+        (!('badge_number' in data) || data.badge_number == null || (data.badge_number is string && data.badge_number.size() <= 64)) &&
+        (!('photo_url' in data) || data.photo_url == null || (data.photo_url is string && data.photo_url.size() <= 1000000)) &&
+        (!('commissioner_signature' in data) || data.commissioner_signature == null || (data.commissioner_signature is string && data.commissioner_signature.size() <= 600000)) &&
+        (!('member_signature' in data) || data.member_signature == null || (data.member_signature is string && data.member_signature.size() <= 600000));
+    }
+
+    function isValidIdRecord(data) {
+      return data.keys().hasOnly(allowedIdKeys()) && isValidIdRecordFields(data);
+    }
+
+    function isValidUserRecord(data) {
+      return data.keys().hasAll(['role', 'password']) &&
+        data.keys().hasOnly(['username', 'username_lower', 'email', 'password', 'role', 'active', 'created_at', 'updated_at']) &&
+        data.role in ['Administrator', 'Approver', 'Data Entry', 'Viewer'] &&
+        data.password is string && data.password.size() > 0 && data.password.size() <= 256 &&
+        data.get('username', '') is string && data.get('username', '').size() <= 120 &&
+        data.get('email', '') is string && data.get('email', '').size() <= 200;
+    }
+
+    function isValidPrintLog(data) {
+      return data.keys().hasAll(['id_number', 'id_doc_id', 'user_email', 'user_role', 'side', 'uid', 'timestamp']) &&
+        data.keys().hasOnly(['id_number', 'id_doc_id', 'user_email', 'user_role', 'side', 'uid', 'timestamp']) &&
+        data.id_number is string && data.id_number.size() > 0 && data.id_number.size() <= 64 &&
+        data.id_number.matches('^[A-Za-z0-9_\\-]+$') &&
+        data.id_doc_id is string && data.id_doc_id.size() > 0 && data.id_doc_id.size() <= 128 &&
+        data.id_doc_id.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.user_email is string && data.user_email.size() > 0 && data.user_email.size() <= 200 &&
+        data.user_role in ['Administrator', 'Approver', 'Data Entry'] &&
+        data.side in ['front', 'back', 'both', 'combined'] &&
+        data.uid is string && data.uid == request.auth.uid &&
+        data.timestamp == request.time;
+    }
+
+    function isValidScanLog(data) {
+      return data.keys().hasAll(['id_number', 'timestamp']) &&
+        data.keys().hasOnly(['id_number', 'status_at_scan', 'timestamp', 'ip', 'user_agent']) &&
+        data.id_number is string && data.id_number.size() > 0 && data.id_number.size() <= 64 &&
+        data.timestamp is string && data.timestamp.size() > 0 && data.timestamp.size() <= 64 &&
+        data.get('user_agent', '') is string && data.get('user_agent', '').size() <= 512;
+    }
+
+    // ===============================================================
+    // Clinic / Health Department Validation Helpers
+    // ===============================================================
+    function allowedClinicPatientKeys() {
+      return [
+        'card_number', 'police_id_number', 'police_id_doc_id',
+        'full_name_am', 'full_name_en', 'rank_am', 'rank_en',
+        'phone', 'blood_type', 'gender', 'photo_url', 'badge_number',
+        'fayda_number', 'emergency_contact_name', 'emergency_contact_phone',
+        'family_members', 'registered_via', 'active', 'created_at', 'updated_at'
+      ];
+    }
+
+    function isValidClinicPatient(data) {
+      return data.keys().hasAll(['card_number', 'police_id_number', 'police_id_doc_id', 'full_name_am', 'created_at']) &&
+        data.keys().hasOnly(allowedClinicPatientKeys()) &&
+        data.card_number is string && data.card_number.size() >= 1 && data.card_number.size() <= 20 &&
+        data.card_number.matches('^[0-9]+$') &&
+        data.police_id_number is string && data.police_id_number.size() > 0 && data.police_id_number.size() <= 64 &&
+        data.police_id_doc_id is string && isValidId(data.police_id_doc_id) &&
+        data.full_name_am is string && data.full_name_am.size() > 0 && data.full_name_am.size() <= 200 &&
+        data.get('full_name_en', '') is string && data.get('full_name_en', '').size() <= 200 &&
+        data.get('phone', '') is string && data.get('phone', '').size() <= 40 &&
+        data.get('blood_type', '') is string && data.get('blood_type', '').size() <= 20 &&
+        data.get('photo_url', '') is string && data.get('photo_url', '').size() <= 900000 &&
+        (!('family_members' in data) || (data.family_members is list && data.family_members.size() <= 15)) &&
+        data.created_at is string && data.created_at.size() <= 64;
+    }
+
+    function allowedClinicVisitKeys() {
+      return [
+        'card_number', 'patient_doc_id', 'police_id_number',
+        'patient_name_am', 'patient_name_en', 'patient_relation',
+        'visit_type', 'current_stage', 'stage_status', 'queue_number', 'priority_order',
+        'assigned_doctor_id', 'assigned_doctor_name', 'assigned_room',
+        'chief_complaint', 'vitals', 'diagnosis', 'clinical_notes',
+        'lab_orders', 'lab_results', 'lab_notes', 'lab_technician_name',
+        'injection_orders', 'prescriptions', 'appointment', 'timeline',
+        'date_key', 'created_at', 'updated_at'
+      ];
+    }
+
+    function isValidClinicVisit(data) {
+      return data.keys().hasAll(['card_number', 'patient_doc_id', 'visit_type', 'current_stage', 'stage_status', 'created_at']) &&
+        data.keys().hasOnly(allowedClinicVisitKeys()) &&
+        data.card_number is string && data.card_number.size() >= 1 && data.card_number.size() <= 20 &&
+        data.patient_doc_id is string && isValidId(data.patient_doc_id) &&
+        data.visit_type in ['new', 'followup', 'injection', 'appointment'] &&
+        data.current_stage in ['card_room', 'doctor', 'lab', 'injection', 'pharmacy', 'completed'] &&
+        data.stage_status in ['pending', 'in_progress', 'lab_done', 'completed'] &&
+        data.get('chief_complaint', '') is string && data.get('chief_complaint', '').size() <= 1000 &&
+        data.get('diagnosis', '') is string && data.get('diagnosis', '').size() <= 2000 &&
+        data.get('clinical_notes', '') is string && data.get('clinical_notes', '').size() <= 4000 &&
+        data.get('lab_notes', '') is string && data.get('lab_notes', '').size() <= 2000 &&
+        (!('lab_orders' in data) || (data.lab_orders is list && data.lab_orders.size() <= 30)) &&
+        (!('lab_results' in data) || (data.lab_results is list && data.lab_results.size() <= 30)) &&
+        (!('injection_orders' in data) || (data.injection_orders is list && data.injection_orders.size() <= 20)) &&
+        (!('prescriptions' in data) || (data.prescriptions is list && data.prescriptions.size() <= 30)) &&
+        (!('timeline' in data) || (data.timeline is list && data.timeline.size() <= 60)) &&
+        data.created_at is string && data.created_at.size() <= 64;
+    }
+
+    function isValidQueueDisplay(data) {
+      return data.keys().hasAll(['card_number', 'current_stage', 'stage_status', 'updated_at']) &&
+        data.keys().hasOnly(['card_number', 'queue_number', 'from_stage', 'current_stage', 'stage_status', 'assigned_room', 'assigned_doctor_name', 'date_key', 'updated_at']) &&
+        data.card_number is string && data.card_number.size() >= 1 && data.card_number.size() <= 20 &&
+        data.current_stage in ['card_room', 'doctor', 'lab', 'injection', 'pharmacy', 'completed'] &&
+        data.stage_status in ['pending', 'in_progress', 'lab_done', 'completed'] &&
+        data.get('from_stage', '') is string && data.get('from_stage', '').size() <= 40 &&
+        data.get('assigned_room', '') is string && data.get('assigned_room', '').size() <= 120 &&
+        data.get('assigned_doctor_name', '') is string && data.get('assigned_doctor_name', '').size() <= 200 &&
+        data.updated_at is string && data.updated_at.size() <= 64;
+    }
+
+    function isValidInventoryItem(data) {
+      return data.keys().hasAll(['name_am', 'name_en', 'category', 'quantity']) &&
+        data.keys().hasOnly(['name_am', 'name_en', 'category', 'unit', 'quantity', 'min_threshold', 'batch_number', 'expiry_date', 'active', 'created_at', 'updated_at']) &&
+        data.name_am is string && data.name_am.size() > 0 && data.name_am.size() <= 200 &&
+        data.name_en is string && data.name_en.size() > 0 && data.name_en.size() <= 200 &&
+        data.category in ['medicine', 'supply', 'equipment'] &&
+        data.quantity is number && data.quantity >= 0 &&
+        data.get('unit', '') is string && data.get('unit', '').size() <= 60 &&
+        data.get('batch_number', '') is string && data.get('batch_number', '').size() <= 80;
+    }
+
+    function isValidClinicStaff(data) {
+      return data.keys().hasAll(['full_name_am', 'department', 'role', 'unique_code']) &&
+        data.keys().hasOnly(['full_name_am', 'full_name_en', 'department', 'room_name', 'role', 'unique_code', 'police_id_number', 'phone', 'is_on_duty_now', 'current_mode', 'last_checkin_at', 'active', 'created_at']) &&
+        data.full_name_am is string && data.full_name_am.size() > 0 && data.full_name_am.size() <= 200 &&
+        data.get('full_name_en', '') is string && data.get('full_name_en', '').size() <= 200 &&
+        data.department is string && data.department.size() > 0 && data.department.size() <= 120 &&
+        data.role in ['Administrator', 'CardRoom', 'Doctor', 'Lab', 'Pharmacy', 'Injection'] &&
+        data.unique_code is string && data.unique_code.size() >= 2 && data.unique_code.size() <= 40 &&
+        data.get('current_mode', 'off') in ['regular', 'duty', 'off'];
+    }
+
+    function isValidDutyRoster(data) {
+      return data.keys().hasAll(['staff_id', 'staff_name', 'duty_date', 'start_time', 'end_time']) &&
+        data.keys().hasOnly(['staff_id', 'staff_name', 'unique_code', 'department', 'duty_date', 'start_time', 'end_time', 'notes', 'created_at']) &&
+        isValidId(data.staff_id) &&
+        data.staff_name is string && data.staff_name.size() > 0 && data.staff_name.size() <= 200 &&
+        data.duty_date is string && data.duty_date.size() == 10 &&
+        data.start_time is string && data.start_time.size() > 0 && data.start_time.size() <= 20 &&
+        data.end_time is string && data.end_time.size() > 0 && data.end_time.size() <= 20;
+    }
+
+    function isValidAttendance(data) {
+      return data.keys().hasAll(['staff_id', 'staff_name', 'mode', 'date_key', 'clock_in_at', 'status']) &&
+        data.keys().hasOnly(['staff_id', 'staff_name', 'department', 'mode', 'date_key', 'month_key', 'clock_in_at', 'clock_out_at', 'duration_minutes', 'duty_roster_id', 'status']) &&
+        isValidId(data.staff_id) &&
+        data.staff_name is string && data.staff_name.size() > 0 && data.staff_name.size() <= 200 &&
+        data.mode in ['regular', 'duty'] &&
+        data.date_key is string && data.date_key.size() == 10 &&
+        data.status in ['active', 'completed'] &&
+        data.clock_in_at is string && data.clock_in_at.size() <= 64 &&
+        (!('duration_minutes' in data) || (data.duration_minutes is number && data.duration_minutes >= 0));
+    }
+
+    function isValidClinicUser(data) {
+      return data.keys().hasAll(['username', 'username_lower', 'password', 'role']) &&
+        data.keys().hasOnly(['username', 'username_lower', 'password', 'role', 'full_name', 'department', 'staff_id', 'active', 'created_at', 'updated_at']) &&
+        data.username is string && data.username.size() > 0 && data.username.size() <= 120 &&
+        data.username_lower is string && data.username_lower.size() > 0 && data.username_lower.size() <= 120 &&
+        data.password is string && data.password.size() > 0 && data.password.size() <= 256 &&
+        data.role in ['Administrator', 'CardRoom', 'Doctor', 'Lab', 'Pharmacy', 'Injection'];
+    }
+
+    // ===============================================================
+    // Police ID System Collection Rules (Connected in background)
+    // ===============================================================
+    match /ids/{id} {
+      allow get: if isSignedIn() && isValidId(id) && (isActive() || (existing().status == 'approved' && existing().get('deleted', false) != true));
+      allow list: if (isSignedIn() && isActive()) || (
+        isSignedIn() &&
+        request.query.limit != null &&
+        request.query.limit <= 1
+      );
+      allow create: if isSignedIn() && isValidId(id) && isValidIdRecord(incoming()) && (
+        isApprover() || (
+          isDataEntry() &&
+          incoming().status == 'pending' &&
+          incoming().get('is_registered', false) == false &&
+          incoming().get('deleted', false) == false
+        )
+      );
+      allow update: if isSignedIn() && isValidId(id) && isValidIdRecordFields(incoming()) && (
+        isValidIdRecord(incoming()) ||
+        incoming().diff(existing()).affectedKeys().hasOnly(allowedIdKeys())
+      ) && (
+        isAdmin() ||
+        isApprover() || (
+          isDataEntry() &&
+          existing().status != 'approved' &&
+          incoming().status in ['pending', 'needs_correction'] &&
+          incoming().get('is_registered', false) == false &&
+          incoming().get('deleted', false) == false
+        )
+      );
+      allow delete: if isAdmin() && isValidId(id);
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (
+        isAdmin() ||
+        (hasValidProfile() && getUserData().get('user_doc_id', '') == userId)
+      );
+      allow list: if isAdmin() || (
+        isSignedIn() &&
+        request.query.limit != null &&
+        request.query.limit <= 1
+      );
+      allow create: if isAdmin() && isValidId(userId) && isValidUserRecord(incoming());
+      allow update: if isValidId(userId) && (
+        (isAdmin() && incoming().role in ['Administrator', 'Approver', 'Data Entry', 'Viewer'] && incoming().password is string && incoming().password.size() <= 256) || (
+          isSignedIn() &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['password']) &&
+          !(existing().password.matches('^pbkdf2_sha256\\$.*')) &&
+          incoming().password is string &&
+          incoming().password.matches('^pbkdf2_sha256\\$.*') &&
+          incoming().password.size() <= 256
+        )
+      );
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    match /profiles/{uid} {
+      allow read: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow create, update: if isSignedIn() && request.auth.uid == uid && isValidProfileDoc(incoming());
+      allow delete: if isAdmin();
+    }
+
+    match /scans/{scanId} {
+      allow read: if isSignedIn() && isActive();
+      allow create: if isSignedIn() && isValidId(scanId) && isValidScanLog(incoming());
+      allow update, delete: if false;
+    }
+
+    match /assets/{assetId} {
+      allow get: if isValidId(assetId) && (
+        assetId in ['police_logo', 'health_logo', 'bgr_flag', 'eth_flag'] ||
+        (isSignedIn() && isActive())
+      );
+      allow list: if false;
+      allow create, update: if isAdmin() && isValidId(assetId) &&
+        incoming().keys().hasAll(['value']) &&
+        incoming().keys().hasOnly(['value', 'updated_at']) &&
+        incoming().value is string && incoming().value.size() <= 1000000 &&
+        incoming().get('updated_at', '') is string && incoming().get('updated_at', '').size() <= 64;
+      allow delete: if isAdmin() && isValidId(assetId);
+    }
+
+    match /print_logs/{logId} {
+      allow get: if isSignedIn() && isValidId(logId) && (
+        isApprover() || existing().uid == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        isApprover() || resource.data.uid == request.auth.uid
+      );
+      allow create: if isSignedIn() &&
+        isValidId(logId) &&
+        isValidPrintLog(incoming()) &&
+        isAuthorizedPrinter() &&
+        (isSuperAdmin() || incoming().user_email == currentUserEmail()) &&
+        exists(/databases/$(database)/documents/ids/$(incoming().id_doc_id)) &&
+        get(/databases/$(database)/documents/ids/$(incoming().id_doc_id)).data.id_number == incoming().id_number &&
+        get(/databases/$(database)/documents/ids/$(incoming().id_doc_id)).data.status == 'approved' &&
+        get(/databases/$(database)/documents/ids/$(incoming().id_doc_id)).data.get('deleted', false) != true;
+      allow update, delete: if false;
+    }
+
+    // ===============================================================
+    // Benishangul-Gumuz Police Health Department (Clinic) Rules
+    // ===============================================================
+    match /clinic_users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (
+        isAdmin() ||
+        (hasValidProfile() && getUserData().get('user_doc_id', '') == userId)
+      );
+      allow list: if isAdmin() || (
+        isSignedIn() &&
+        request.query.limit != null &&
+        request.query.limit <= 1
+      );
+      allow create: if isSignedIn() && isValidId(userId) && isValidClinicUser(incoming()) && (
+        isAdmin() ||
+        (
+          userId == 'admin_default' &&
+          !exists(/databases/$(database)/documents/clinic_users/admin_default) &&
+          incoming().username_lower == 'admin' &&
+          incoming().role == 'Administrator'
+        )
+      );
+      allow update: if isSignedIn() && isValidId(userId) && isValidClinicUser(incoming()) && (
+        isAdmin() ||
+        (
+          hasValidProfile() &&
+          getUserData().get('user_doc_id', '') == userId &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['username', 'username_lower', 'password', 'updated_at']) &&
+          incoming().role == existing().role
+        ) ||
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['password', 'updated_at']) &&
+          !(existing().password.matches('^pbkdf2_sha256\\$.*')) &&
+          incoming().password.matches('^pbkdf2_sha256\\$.*')
+        )
+      );
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    match /clinic_patients/{patientId} {
+      allow get: if isSignedIn() && isValidId(patientId) && isClinicStaff();
+      allow list: if (isSignedIn() && isClinicStaff()) || (
+        isSignedIn() &&
+        request.query.limit != null &&
+        request.query.limit <= 1
+      );
+      allow create: if isSignedIn() && isValidId(patientId) && isValidClinicPatient(incoming()) &&
+        incoming().police_id_number.size() >= 3 &&
+        (isClinicStaff() || incoming().get('registered_via', '') == 'self_qr');
+      allow update: if isSignedIn() && isValidId(patientId) && isValidClinicPatient(incoming()) && (
+        isClinicStaff() ||
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['family_members', 'updated_at']) &&
+          incoming().card_number == existing().card_number &&
+          incoming().police_id_number == existing().police_id_number
+        )
+      );
+      allow delete: if isAdmin() && isValidId(patientId);
+    }
+
+    match /clinic_visits/{visitId} {
+      allow get: if isSignedIn() && isValidId(visitId) && isClinicStaff();
+      allow list: if (isSignedIn() && isClinicStaff()) || (
+        isSignedIn() &&
+        request.query.limit != null &&
+        request.query.limit <= 25
+      );
+      allow create: if isSignedIn() && isValidId(visitId) && isValidClinicVisit(incoming()) &&
+        exists(/databases/$(database)/documents/clinic_patients/$(incoming().patient_doc_id)) &&
+        (isClinicStaff() || (incoming().current_stage == 'card_room' && incoming().stage_status == 'pending'));
+      allow update: if isSignedIn() && isValidId(visitId) && isValidClinicVisit(incoming()) && isClinicStaff() &&
+        incoming().patient_doc_id == existing().patient_doc_id &&
+        incoming().card_number == existing().card_number;
+      allow delete: if isAdmin() && isValidId(visitId);
+    }
+
+    match /clinic_queue_display/{visitId} {
+      // Zero-PII public waiting screen feed: stores ONLY card_number, queue_number, stage movement, and doctor room
+      allow get, list: if isSignedIn();
+      allow create, update: if isSignedIn() && isValidId(visitId) && isValidQueueDisplay(incoming()) && (
+        isClinicStaff() ||
+        (incoming().current_stage == 'card_room' && incoming().stage_status == 'pending')
+      );
+      allow delete: if isAdmin() && isValidId(visitId);
+    }
+
+    match /clinic_inventory/{itemId} {
+      allow get, list: if isSignedIn() && isClinicStaff();
+      allow create, update: if isSignedIn() && isValidId(itemId) && isValidInventoryItem(incoming()) && isClinicStaff();
+      allow delete: if isAdmin() && isValidId(itemId);
+    }
+
+    match /clinic_staff/{staffId} {
+      allow get: if isSignedIn() && isValidId(staffId) && isClinicStaff();
+      allow list: if (isSignedIn() && isClinicStaff()) || (
+        isSignedIn() &&
+        request.query.limit != null &&
+        request.query.limit <= 1
+      );
+      allow create: if isAdmin() && isValidId(staffId) && isValidClinicStaff(incoming());
+      allow update: if isSignedIn() && isValidId(staffId) && isValidClinicStaff(incoming()) && (
+        isAdmin() ||
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['is_on_duty_now', 'current_mode', 'last_checkin_at']) &&
+          incoming().unique_code == existing().unique_code &&
+          incoming().role == existing().role &&
+          incoming().department == existing().department
+        )
+      );
+      allow delete: if isAdmin() && isValidId(staffId);
+    }
+
+    match /clinic_staff_presence/{staffId} {
+      // Public live presence feed for waiting screen (contains NO unique_code or phone PII)
+      allow get, list: if isSignedIn();
+      allow create, update: if isSignedIn() && isValidId(staffId) &&
+        incoming().keys().hasAll(['full_name_am', 'department', 'role', 'is_on_duty_now']) &&
+        incoming().keys().hasOnly(['full_name_am', 'full_name_en', 'department', 'room_name', 'role', 'is_on_duty_now', 'current_mode', 'last_checkin_at', 'active']) &&
+        incoming().full_name_am is string && incoming().full_name_am.size() <= 200 &&
+        incoming().department is string && incoming().department.size() <= 120 &&
+        incoming().is_on_duty_now is bool &&
+        (isAdmin() || exists(/databases/$(database)/documents/clinic_staff/$(staffId)));
+      allow delete: if isAdmin() && isValidId(staffId);
+    }
+
+    match /clinic_counters/{counterId} {
+      allow get: if isSignedIn() && isValidId(counterId);
+      allow list: if false;
+      allow create: if isSignedIn() && isValidId(counterId) &&
+        incoming().keys().hasAll(['seq']) &&
+        incoming().keys().hasOnly(['seq', 'updated_at']) &&
+        incoming().seq is number && incoming().seq >= 1;
+      allow update: if isSignedIn() && isValidId(counterId) &&
+        incoming().keys().hasAll(['seq']) &&
+        incoming().keys().hasOnly(['seq', 'updated_at']) &&
+        incoming().seq is number && incoming().seq == existing().seq + 1;
+      allow delete: if isAdmin() && isValidId(counterId);
+    }
+
+    match /clinic_duty_roster/{dutyId} {
+      allow get, list: if isSignedIn();
+      allow create, update: if isAdmin() && isValidId(dutyId) && isValidDutyRoster(incoming());
+      allow delete: if isAdmin() && isValidId(dutyId);
+    }
+
+    match /clinic_attendance/{attId} {
+      allow get, list: if isSignedIn();
+      allow create: if isSignedIn() && isValidId(attId) && isValidAttendance(incoming()) &&
+        exists(/databases/$(database)/documents/clinic_staff/$(incoming().staff_id)) &&
+        (
+          incoming().mode == 'regular' ||
+          (
+            incoming().mode == 'duty' &&
+            incoming().keys().hasAll(['duty_roster_id']) &&
+            isValidId(incoming().duty_roster_id) &&
+            exists(/databases/$(database)/documents/clinic_duty_roster/$(incoming().duty_roster_id)) &&
+            get(/databases/$(database)/documents/clinic_duty_roster/$(incoming().duty_roster_id)).data.staff_id == incoming().staff_id &&
+            get(/databases/$(database)/documents/clinic_duty_roster/$(incoming().duty_roster_id)).data.duty_date == incoming().date_key
+          )
+        );
+      allow update: if isSignedIn() && isValidId(attId) && isValidAttendance(incoming()) &&
+        incoming().staff_id == existing().staff_id &&
+        incoming().mode == existing().mode &&
+        incoming().date_key == existing().date_key &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['clock_out_at', 'duration_minutes', 'status']);
+      allow delete: if isAdmin() && isValidId(attId);
+    }
+  }
+}

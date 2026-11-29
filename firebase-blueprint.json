@@ -1,0 +1,308 @@
+{
+  "entities": {
+    "IDRecord": {
+      "title": "ID Record",
+      "description": "A police identification card record",
+      "type": "object",
+      "properties": {
+        "id_number": { "type": "string", "description": "Unique ID number" },
+        "full_name_am": { "type": "string", "description": "Full name in Amharic" },
+        "full_name_en": { "type": "string", "description": "Full name in English" },
+        "rank_am": { "type": "string", "description": "Rank in Amharic" },
+        "rank_en": { "type": "string", "description": "Rank in English" },
+        "responsibility_am": { "type": "string", "description": "Responsibility in Amharic" },
+        "responsibility_en": { "type": "string", "description": "Responsibility in English" },
+        "phone": { "type": "string", "description": "Phone number" },
+        "photo_url": { "type": "string", "description": "URL to the member's photo" },
+        "blood_type": { "type": "string", "description": "Blood type" },
+        "badge_number": { "type": "string", "description": "Badge number" },
+        "gender": { "type": "string", "description": "Gender" },
+        "complexion": { "type": "string", "description": "Complexion" },
+        "height": { "type": "string", "description": "Height" },
+        "emergency_contact_name": { "type": "string", "description": "Emergency contact name" },
+        "emergency_contact_phone": { "type": "string", "description": "Emergency contact phone" },
+        "commissioner_signature": { "type": "string", "description": "URL to the commissioner's signature" },
+        "fayda_number": { "type": "string", "description": "Fayda Identification Number (FIN)" },
+        "status": { "type": "string", "enum": ["pending", "needs_correction", "approved", "rejected"], "description": "Approval status" },
+        "is_registered": { "type": "boolean", "description": "Whether officially registered in the system after approval" },
+        "approved_by": { "type": "string", "description": "Approver identifier" },
+        "approved_at": { "type": "string", "format": "date-time", "description": "Approval & registration timestamp" },
+        "correction_note": { "type": "string", "description": "Error note returned by approver" },
+        "reviewed_by": { "type": "string", "description": "Reviewer identifier" },
+        "reviewed_at": { "type": "string", "format": "date-time", "description": "Review timestamp" },
+        "resubmitted": { "type": "boolean", "description": "Whether corrected and resubmitted" },
+        "resubmitted_at": { "type": "string", "format": "date-time", "description": "Resubmission timestamp" },
+        "created_at": { "type": "string", "format": "date-time", "description": "Creation timestamp" }
+      },
+      "required": ["id_number", "full_name_am", "full_name_en"]
+    },
+    "User": {
+      "title": "User",
+      "description": "A system user with specific roles",
+      "type": "object",
+      "properties": {
+        "username": { "type": "string", "description": "Login username" },
+        "username_lower": { "type": "string", "description": "Lowercase login username" },
+        "email": { "type": "string", "format": "email", "description": "User email" },
+        "role": { "type": "string", "enum": ["Administrator", "Approver", "Data Entry", "Viewer"], "description": "User role" },
+        "created_at": { "type": "string", "format": "date-time", "description": "Creation timestamp" }
+      },
+      "required": ["role"]
+    },
+    "Scan": {
+      "title": "Scan",
+      "description": "A record of an ID card scan",
+      "type": "object",
+      "properties": {
+        "id_number": { "type": "string", "description": "ID number scanned" },
+        "timestamp": { "type": "string", "format": "date-time", "description": "Scan timestamp" },
+        "ip": { "type": "string", "description": "IP address of the scanner" },
+        "user_agent": { "type": "string", "description": "User agent of the scanner" }
+      },
+      "required": ["id_number", "timestamp"]
+    },
+    "Asset": {
+      "title": "Asset",
+      "description": "A system asset like a logo or flag",
+      "type": "object",
+      "properties": {
+        "value": { "type": "string", "description": "Base64 or URL value of the asset" }
+      },
+      "required": ["value"]
+    },
+    "PrintLog": {
+      "title": "Print Log",
+      "description": "Immutable audit log entry recorded whenever an approved ID card is successfully printed by an authorized user",
+      "type": "object",
+      "properties": {
+        "id_number": { "type": "string", "description": "Printed ID number", "maxLength": 64, "pattern": "^[A-Za-z0-9_\\-]+$" },
+        "id_doc_id": { "type": "string", "description": "Firestore document ID of the printed ID record", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "user_email": { "type": "string", "format": "email", "description": "Email of the authorized user who printed the ID", "maxLength": 200 },
+        "user_role": { "type": "string", "enum": ["Administrator", "Approver", "Data Entry"], "description": "Role of the user who printed the ID" },
+        "side": { "type": "string", "enum": ["front", "back", "both", "combined"], "description": "Printed card layout mode" },
+        "uid": { "type": "string", "description": "Firebase Auth UID of the user recording the print log", "maxLength": 128 },
+        "timestamp": { "type": "string", "format": "date-time", "description": "Server timestamp of the print event" }
+      },
+      "required": ["id_number", "id_doc_id", "user_email", "user_role", "side", "uid", "timestamp"]
+    },
+    "ClinicPatient": {
+      "title": "Clinic Patient",
+      "description": "Registered police member medical card record linked to an approved Police Digital ID",
+      "type": "object",
+      "properties": {
+        "card_number": { "type": "string", "maxLength": 20, "pattern": "^[0-9]{5,10}$" },
+        "police_id_number": { "type": "string", "maxLength": 64 },
+        "police_id_doc_id": { "type": "string", "maxLength": 128 },
+        "full_name_am": { "type": "string", "maxLength": 200 },
+        "full_name_en": { "type": "string", "maxLength": 200 },
+        "rank_am": { "type": "string", "maxLength": 140 },
+        "rank_en": { "type": "string", "maxLength": 140 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "blood_type": { "type": "string", "maxLength": 20 },
+        "gender": { "type": "string", "maxLength": 20 },
+        "photo_url": { "type": "string", "maxLength": 900000 },
+        "badge_number": { "type": "string", "maxLength": 64 },
+        "fayda_number": { "type": "string", "maxLength": 64 },
+        "emergency_contact_name": { "type": "string", "maxLength": 200 },
+        "emergency_contact_phone": { "type": "string", "maxLength": 40 },
+        "family_members": { "type": "array", "description": "Commission-approved family dependents (max 15)" },
+        "registered_via": { "type": "string", "enum": ["card_room", "self_qr"] },
+        "active": { "type": "boolean" },
+        "created_at": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "updated_at": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["card_number", "police_id_number", "full_name_am", "created_at"]
+    },
+    "ClinicVisit": {
+      "title": "Clinic Visit",
+      "description": "End-to-end clinical visit, inter-department routing, lab results, prescriptions, and appointment",
+      "type": "object",
+      "properties": {
+        "card_number": { "type": "string", "maxLength": 20 },
+        "patient_doc_id": { "type": "string", "maxLength": 128 },
+        "police_id_number": { "type": "string", "maxLength": 64 },
+        "patient_name_am": { "type": "string", "maxLength": 200 },
+        "patient_name_en": { "type": "string", "maxLength": 200 },
+        "patient_relation": { "type": "string", "maxLength": 64 },
+        "visit_type": { "type": "string", "enum": ["new", "followup", "injection", "appointment"] },
+        "current_stage": { "type": "string", "enum": ["card_room", "doctor", "lab", "injection", "pharmacy", "completed"] },
+        "stage_status": { "type": "string", "enum": ["pending", "in_progress", "lab_done", "completed"] },
+        "queue_number": { "type": "number" },
+        "priority_order": { "type": "number" },
+        "assigned_doctor_id": { "type": "string", "maxLength": 128 },
+        "assigned_doctor_name": { "type": "string", "maxLength": 200 },
+        "assigned_room": { "type": "string", "maxLength": 120 },
+        "chief_complaint": { "type": "string", "maxLength": 1000 },
+        "vitals": { "type": "object" },
+        "diagnosis": { "type": "string", "maxLength": 2000 },
+        "clinical_notes": { "type": "string", "maxLength": 4000 },
+        "lab_orders": { "type": "array" },
+        "lab_results": { "type": "array" },
+        "lab_notes": { "type": "string", "maxLength": 2000 },
+        "lab_technician_name": { "type": "string", "maxLength": 200 },
+        "injection_orders": { "type": "array" },
+        "prescriptions": { "type": "array" },
+        "appointment": { "type": "object" },
+        "timeline": { "type": "array" },
+        "date_key": { "type": "string", "maxLength": 20 },
+        "created_at": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "updated_at": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["card_number", "patient_doc_id", "visit_type", "current_stage", "stage_status", "created_at"]
+    },
+    "ClinicQueueDisplay": {
+      "title": "Clinic Queue Display",
+      "description": "Privacy-safe public waiting room display entry containing ONLY card number, queue number, and department movement (NO patient name or medical data)",
+      "type": "object",
+      "properties": {
+        "card_number": { "type": "string", "maxLength": 20 },
+        "queue_number": { "type": "number" },
+        "from_stage": { "type": "string", "maxLength": 40 },
+        "current_stage": { "type": "string", "enum": ["card_room", "doctor", "lab", "injection", "pharmacy", "completed"] },
+        "stage_status": { "type": "string", "enum": ["pending", "in_progress", "lab_done", "completed"] },
+        "assigned_room": { "type": "string", "maxLength": 120 },
+        "assigned_doctor_name": { "type": "string", "maxLength": 200 },
+        "date_key": { "type": "string", "maxLength": 20 },
+        "updated_at": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["card_number", "current_stage", "stage_status", "updated_at"]
+    },
+    "ClinicInventory": {
+      "title": "Clinic Inventory",
+      "description": "Pharmacy medicines and clinic medical supplies stock",
+      "type": "object",
+      "properties": {
+        "name_am": { "type": "string", "maxLength": 200 },
+        "name_en": { "type": "string", "maxLength": 200 },
+        "category": { "type": "string", "enum": ["medicine", "supply", "equipment"] },
+        "unit": { "type": "string", "maxLength": 60 },
+        "quantity": { "type": "number" },
+        "min_threshold": { "type": "number" },
+        "batch_number": { "type": "string", "maxLength": 80 },
+        "expiry_date": { "type": "string", "maxLength": 32 },
+        "active": { "type": "boolean" },
+        "created_at": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "updated_at": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["name_am", "name_en", "category", "quantity"]
+    },
+    "ClinicStaff": {
+      "title": "Clinic Staff",
+      "description": "Registered health department personnel with unique QR attendance verification codes",
+      "type": "object",
+      "properties": {
+        "full_name_am": { "type": "string", "maxLength": 200 },
+        "full_name_en": { "type": "string", "maxLength": 200 },
+        "department": { "type": "string", "maxLength": 120 },
+        "room_name": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["Administrator", "CardRoom", "Doctor", "Lab", "Pharmacy", "Injection"] },
+        "unique_code": { "type": "string", "maxLength": 40 },
+        "police_id_number": { "type": "string", "maxLength": 64 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "is_on_duty_now": { "type": "boolean" },
+        "current_mode": { "type": "string", "enum": ["regular", "duty", "off"] },
+        "last_checkin_at": { "type": "string", "maxLength": 64 },
+        "active": { "type": "boolean" },
+        "created_at": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["full_name_am", "department", "role", "unique_code"]
+    },
+    "ClinicDutyRoster": {
+      "title": "Clinic Duty Roster",
+      "description": "Admin-scheduled duty roster entries required before staff can clock in for duty",
+      "type": "object",
+      "properties": {
+        "staff_id": { "type": "string", "maxLength": 128 },
+        "staff_name": { "type": "string", "maxLength": 200 },
+        "unique_code": { "type": "string", "maxLength": 40 },
+        "department": { "type": "string", "maxLength": 120 },
+        "duty_date": { "type": "string", "maxLength": 20 },
+        "start_time": { "type": "string", "maxLength": 20 },
+        "end_time": { "type": "string", "maxLength": 20 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "created_at": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["staff_id", "staff_name", "duty_date", "start_time", "end_time"]
+    },
+    "ClinicAttendance": {
+      "title": "Clinic Attendance",
+      "description": "Staff regular and duty attendance records with exact date, time, and computed duration",
+      "type": "object",
+      "properties": {
+        "staff_id": { "type": "string", "maxLength": 128 },
+        "staff_name": { "type": "string", "maxLength": 200 },
+        "department": { "type": "string", "maxLength": 120 },
+        "mode": { "type": "string", "enum": ["regular", "duty"] },
+        "date_key": { "type": "string", "maxLength": 20 },
+        "month_key": { "type": "string", "maxLength": 10 },
+        "clock_in_at": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "clock_out_at": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "duration_minutes": { "type": "number" },
+        "duty_roster_id": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["active", "completed"] }
+      },
+      "required": ["staff_id", "staff_name", "mode", "date_key", "clock_in_at", "status"]
+    },
+    "ClinicUser": {
+      "title": "Clinic User",
+      "description": "Health Department portal login accounts",
+      "type": "object",
+      "properties": {
+        "username": { "type": "string", "maxLength": 120 },
+        "username_lower": { "type": "string", "maxLength": 120 },
+        "password": { "type": "string", "maxLength": 256 },
+        "role": { "type": "string", "enum": ["Administrator", "CardRoom", "Doctor", "Lab", "Pharmacy", "Injection"] },
+        "full_name": { "type": "string", "maxLength": 200 },
+        "department": { "type": "string", "maxLength": 120 },
+        "staff_id": { "type": "string", "maxLength": 128 },
+        "active": { "type": "boolean" },
+        "created_at": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["username", "username_lower", "password", "role"]
+    },
+    "ClinicCounter": {
+      "title": "Clinic Counter",
+      "description": "Atomic sequential counter for unique medical card numbers starting at 00001",
+      "type": "object",
+      "properties": {
+        "seq": { "type": "number" },
+        "updated_at": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["seq"]
+    },
+    "ClinicStaffPresence": {
+      "title": "Clinic Staff Presence",
+      "description": "Public live presence status of clinic staff without unique_code or phone PII",
+      "type": "object",
+      "properties": {
+        "full_name_am": { "type": "string", "maxLength": 200 },
+        "full_name_en": { "type": "string", "maxLength": 200 },
+        "department": { "type": "string", "maxLength": 120 },
+        "room_name": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "maxLength": 40 },
+        "is_on_duty_now": { "type": "boolean" },
+        "current_mode": { "type": "string", "enum": ["regular", "duty", "off"] },
+        "last_checkin_at": { "type": "string", "maxLength": 64 },
+        "active": { "type": "boolean" }
+      },
+      "required": ["full_name_am", "department", "role", "is_on_duty_now"]
+    }
+  },
+  "firestore": {
+    "/ids/{id}": { "schema": "IDRecord", "description": "Collection of ID records" },
+    "/users/{userId}": { "schema": "User", "description": "Collection of system users" },
+    "/scans/{scanId}": { "schema": "Scan", "description": "Collection of scan history" },
+    "/assets/{assetId}": { "schema": "Asset", "description": "Collection of system assets" },
+    "/print_logs/{logId}": { "schema": "PrintLog", "description": "Immutable audit log of ID card print events" },
+    "/clinic_patients/{patientId}": { "schema": "ClinicPatient", "description": "Registered police & approved family medical card patients" },
+    "/clinic_visits/{visitId}": { "schema": "ClinicVisit", "description": "Clinical visit workflows, lab orders, prescriptions, and appointments" },
+    "/clinic_queue_display/{visitId}": { "schema": "ClinicQueueDisplay", "description": "Public waiting screen queue entries with card number only (no PII)" },
+    "/clinic_inventory/{itemId}": { "schema": "ClinicInventory", "description": "Pharmacy medicines and clinic supplies inventory" },
+    "/clinic_staff/{staffId}": { "schema": "ClinicStaff", "description": "Clinic staff directory with private unique codes" },
+    "/clinic_staff_presence/{staffId}": { "schema": "ClinicStaffPresence", "description": "Public live on-duty staff and room presence feed" },
+    "/clinic_duty_roster/{dutyId}": { "schema": "ClinicDutyRoster", "description": "Admin-assigned duty schedules" },
+    "/clinic_attendance/{attId}": { "schema": "ClinicAttendance", "description": "Staff regular and duty attendance logs" },
+    "/clinic_users/{userId}": { "schema": "ClinicUser", "description": "Clinic system user credentials and roles" },
+    "/clinic_counters/{counterId}": { "schema": "ClinicCounter", "description": "Atomic sequential card number counter" }
+  }
+}
