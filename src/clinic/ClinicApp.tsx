@@ -1,8 +1,12 @@
-import React, { Component, ErrorInfo, ReactNode, useEffect, useMemo, useState } from 'react';
+import React, { Component, ErrorInfo, ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  ArrowLeft,
+  BarChart3,
+  Bell,
   Calendar,
+  CheckCheck,
   ClipboardList,
   CreditCard,
   FlaskConical,
@@ -19,6 +23,8 @@ import {
   RefreshCw,
   Settings,
   Shield,
+  ShieldCheck,
+  Sparkles,
   Stethoscope,
   Syringe,
   UserCheck,
@@ -44,13 +50,16 @@ import {
   ensureAnonymousFirebaseAuth,
   fetchClinicAssets,
   handleFirestoreError,
+  markNotificationRead,
   testFirestoreConnection
 } from './firestoreService';
 import {
   ClinicAssets,
   ClinicAttendance,
+  ClinicConsultation,
   ClinicDutyRoster,
   ClinicInventoryItem,
+  ClinicNotification,
   ClinicPatient,
   ClinicStaff,
   ClinicUser,
@@ -73,8 +82,15 @@ import { AttendanceDutyView } from './components/AttendanceDutyView';
 import { PatientHistoryPortal } from './components/PatientHistoryPortal';
 import { AdminSettingsView } from './components/AdminSettingsView';
 import { QuickQRScannerOverlay } from './components/QuickQRScannerOverlay';
+import { ReportsView } from './components/ReportsView';
+import { AssistantDepartment, ClinicalAssistantPanel } from './components/ClinicalAssistantPanel';
+import loginLandscapeBg from '../assets/images/login_green_sea_landscape_1795947537582.jpg';
 
 const SESSION_STORAGE_KEY = 'bgr_clinic_session_v1';
+const LOGIN_GUARD_STORAGE_KEY = 'bgr_clinic_login_guard_v1';
+const IDLE_AUTO_LOGOUT_MS = 20 * 60 * 1000;
+const MAX_FAILED_LOGIN_ATTEMPTS = 5;
+const LOGIN_LOCKOUT_MS = 60 * 1000;
 
 class ClinicErrorBoundary extends Component<
   { children: ReactNode },
@@ -150,19 +166,66 @@ export function ClinicApp() {
   const [currentUser, setCurrentUser] = useState<ClinicUser | null>(null);
   const [profileReady, setProfileReady] = useState(false);
 
-  // Login form state
+  // Login form & brute-force protection state
   const [loginUsername, setLoginUsername] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [loginLoading, setLoginLoading] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
+  const [failedAttempts, setFailedAttempts] = useState<number>(() => {
+    try {
+      const raw = localStorage.getItem(LOGIN_GUARD_STORAGE_KEY);
+      if (raw) return Number(JSON.parse(raw).attempts || 0);
+    } catch {}
+    return 0;
+  });
+  const [lockoutUntilMs, setLockoutUntilMs] = useState<number>(() => {
+    try {
+      const raw = localStorage.getItem(LOGIN_GUARD_STORAGE_KEY);
+      if (raw) {
+        const until = Number(JSON.parse(raw).lockoutUntil || 0);
+        return until > Date.now() ? until : 0;
+      }
+    } catch {}
+    return 0;
+  });
+  const [lockSecondsLeft, setLockSecondsLeft] = useState(0);
 
   // Navigation & active context
   const [activeView, setActiveView] = useState<ClinicView>('hub');
+  const [viewHistory, setViewHistory] = useState<ClinicView[]>([]);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [preselectedPatient, setPreselectedPatient] = useState<ClinicPatient | null>(null);
   const [preselectedPoliceIdForReg, setPreselectedPoliceIdForReg] = useState<string>('');
   const [historyCardTarget, setHistoryCardTarget] = useState<string>('');
   const [quickScannerOpen, setQuickScannerOpen] = useState(false);
+
+  // Clinical AI Helper & Peer Consultation Modal state
+  const [assistantModalOpen, setAssistantModalOpen] = useState(false);
+  const [assistantDept, setAssistantDept] = useState<AssistantDepartment>('doctor');
+  const [assistantContext, setAssistantContext] = useState('');
+  const [assistantCardNumber, setAssistantCardNumber] = useState('');
+  const [assistantVisitId, setAssistantVisitId] = useState('');
+
+  const navigateTo = (nextView: ClinicView) => {
+    setActiveView((prev) => {
+      if (prev !== nextView) {
+        setViewHistory((hist) => [...hist.slice(-19), prev]);
+      }
+      return nextView;
+    });
+  };
+
+  const goBack = () => {
+    setViewHistory((hist) => {
+      if (hist.length === 0) {
+        setActiveView('hub');
+        return hist;
+      }
+      const prev = hist[hist.length - 1];
+      setActiveView(prev);
+      return hist.slice(0, -1);
+    });
+  };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -183,6 +246,12 @@ export function ClinicApp() {
   const [dutyRoster, setDutyRoster] = useState<ClinicDutyRoster[]>([]);
   const [attendanceLogs, setAttendanceLogs] = useState<ClinicAttendance[]>([]);
   const [clinicUsers, setClinicUsers] = useState<ClinicUser[]>([]);
+  const [notifications, setNotifications] = useState<ClinicNotification[]>([]);
+  const [consultations, setConsultations] = useState<ClinicConsultation[]>([]);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [toastNotif, setToastNotif] = useState<ClinicNotification | null>(null);
+  const initialNotifLoadedRef = useRef(false);
+  const seenNotifIdsRef = useRef<Set<string>>(new Set());
 
   // Initial bootstrap & session restoration
   useEffect(() => {
@@ -317,6 +386,54 @@ export function ClinicApp() {
       )
     );
 
+    unsubs.push(
+      onSnapshot(
+        collection(db, 'clinic_notifications'),
+        (snap) => {
+          const rows = snap.docs.map(
+            (d) => ({ id: d.id, ...(d.data() as any) } as ClinicNotification)
+          );
+          rows.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+          const recent = rows.slice(0, 80);
+          setNotifications(recent);
+
+          if (!initialNotifLoadedRef.current) {
+            recent.forEach((n) => seenNotifIdsRef.current.add(n.id));
+            initialNotifLoadedRef.current = true;
+          } else {
+            const fresh = recent.find(
+              (n) =>
+                !seenNotifIdsRef.current.has(n.id) &&
+                (!n.read_by || !n.read_by.includes(currentUser.id)) &&
+                (!n.target_role ||
+                  n.target_role === 'all' ||
+                  n.target_role === currentUser.role ||
+                  currentUser.role === 'Administrator')
+            );
+            recent.forEach((n) => seenNotifIdsRef.current.add(n.id));
+            if (fresh) {
+              setToastNotif(fresh);
+            }
+          }
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'clinic_notifications')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        collection(db, 'clinic_consultations'),
+        (snap) => {
+          const rows = snap.docs.map(
+            (d) => ({ id: d.id, ...(d.data() as any) } as ClinicConsultation)
+          );
+          rows.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+          setConsultations(rows);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'clinic_consultations')
+      )
+    );
+
     if (currentUser.role === 'Administrator') {
       unsubs.push(
         onSnapshot(
@@ -347,9 +464,118 @@ export function ClinicApp() {
     };
   }, [currentUser?.id, currentUser?.role, profileReady]);
 
+  useEffect(() => {
+    if (!toastNotif) return;
+    const timer = setTimeout(() => setToastNotif(null), 6500);
+    return () => clearTimeout(timer);
+  }, [toastNotif]);
+
+  // Brute-force login cooldown countdown
+  useEffect(() => {
+    if (!lockoutUntilMs || lockoutUntilMs <= Date.now()) {
+      setLockSecondsLeft(0);
+      return;
+    }
+    const tick = () => {
+      const remaining = Math.ceil((lockoutUntilMs - Date.now()) / 1000);
+      if (remaining <= 0) {
+        setLockoutUntilMs(0);
+        setLockSecondsLeft(0);
+        localStorage.removeItem(LOGIN_GUARD_STORAGE_KEY);
+      } else {
+        setLockSecondsLeft(remaining);
+      }
+    };
+    tick();
+    const interval = setInterval(tick, 1000);
+    return () => clearInterval(interval);
+  }, [lockoutUntilMs]);
+
+  // 20-minute idle auto-logout security guard
+  useEffect(() => {
+    if (!currentUser) return;
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const resetIdleTimer = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        localStorage.removeItem(SESSION_STORAGE_KEY);
+        setCurrentUser(null);
+        setProfileReady(false);
+        setPatients([]);
+        setVisits([]);
+        setInventory([]);
+        setStaffList([]);
+        setNotifications([]);
+        setConsultations([]);
+        setNotifOpen(false);
+        setToastNotif(null);
+        setAssistantModalOpen(false);
+        setViewHistory([]);
+        setActiveView('hub');
+        initialNotifLoadedRef.current = false;
+        seenNotifIdsRef.current.clear();
+        setLoginError(
+          t(
+            'ለ20 ደቂቃ እንቅስቃሴ ስላልነበረ ለደህንነት ሲባል ሲስተሙ በራሱ ዘግቷል። እባክዎ እንደገና ይግቡ።',
+            'Session locked after 20 minutes of inactivity for security. Please sign in again.'
+          )
+        );
+      }, IDLE_AUTO_LOGOUT_MS);
+    };
+
+    const events = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll'] as const;
+    events.forEach((ev) => window.addEventListener(ev, resetIdleTimer, { passive: true }));
+    resetIdleTimer();
+
+    return () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      events.forEach((ev) => window.removeEventListener(ev, resetIdleTimer));
+    };
+  }, [currentUser?.id]);
+
+  const recordFailedLoginAttempt = () => {
+    const nextAttempts = failedAttempts + 1;
+    if (nextAttempts >= MAX_FAILED_LOGIN_ATTEMPTS) {
+      const until = Date.now() + LOGIN_LOCKOUT_MS;
+      setFailedAttempts(0);
+      setLockoutUntilMs(until);
+      localStorage.setItem(
+        LOGIN_GUARD_STORAGE_KEY,
+        JSON.stringify({ attempts: 0, lockoutUntil: until })
+      );
+      setLoginError(
+        t(
+          '5 ጊዜ የተሳሳተ መግቢያ ስለተሞከረ ለ60 ሰከንድ ተቆልፏል።',
+          'Too many failed login attempts. Locked for 60 seconds.'
+        )
+      );
+    } else {
+      setFailedAttempts(nextAttempts);
+      localStorage.setItem(
+        LOGIN_GUARD_STORAGE_KEY,
+        JSON.stringify({ attempts: nextAttempts, lockoutUntil: 0 })
+      );
+      setLoginError(
+        t(
+          `የተጠቃሚ ስም ወይም የይለፍ ቃል ትክክል አይደለም (${nextAttempts}/${MAX_FAILED_LOGIN_ATTEMPTS})።`,
+          `Invalid username or password (attempt ${nextAttempts}/${MAX_FAILED_LOGIN_ATTEMPTS}).`
+        )
+      );
+    }
+  };
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError(null);
+    if (lockoutUntilMs > Date.now()) {
+      const secs = Math.max(1, Math.ceil((lockoutUntilMs - Date.now()) / 1000));
+      setLoginError(
+        t(`እባክዎ ${secs} ሰከንድ ይጠብቁ።`, `Login temporarily locked. Try again in ${secs}s.`)
+      );
+      return;
+    }
+
     const uname = loginUsername.trim().toLowerCase();
     if (!uname || !loginPassword) {
       setLoginError(t('እባክዎ የተጠቃሚ ስም እና የይለፍ ቃል ያስገቡ።', 'Enter username and password.'));
@@ -368,7 +594,7 @@ export function ClinicApp() {
       );
       const snap = await getDocs(q);
       if (snap.empty) {
-        setLoginError(t('የተጠቃሚ ስም ወይም የይለፍ ቃል ትክክል አይደለም።', 'Invalid username or password.'));
+        recordFailedLoginAttempt();
         return;
       }
 
@@ -381,9 +607,14 @@ export function ClinicApp() {
 
       const valid = await verifyPassword(loginPassword, String(data.password || ''));
       if (!valid) {
-        setLoginError(t('የተጠቃሚ ስም ወይም የይለፍ ቃል ትክክል አይደለም።', 'Invalid username or password.'));
+        recordFailedLoginAttempt();
         return;
       }
+
+      // Reset brute-force counter on successful authentication
+      setFailedAttempts(0);
+      setLockoutUntilMs(0);
+      localStorage.removeItem(LOGIN_GUARD_STORAGE_KEY);
 
       // Upgrade legacy plaintext password if encountered
       if (!String(data.password || '').startsWith('pbkdf2_sha256$')) {
@@ -420,6 +651,7 @@ export function ClinicApp() {
       setCurrentUser(sessionUser);
       setProfileReady(true);
 
+      setViewHistory([]);
       // Default landing route by role
       if (sessionUser.role === 'Doctor') setActiveView('doctor');
       else if (sessionUser.role === 'Lab') setActiveView('lab');
@@ -442,28 +674,37 @@ export function ClinicApp() {
     setVisits([]);
     setInventory([]);
     setStaffList([]);
+    setNotifications([]);
+    setNotifOpen(false);
+    setToastNotif(null);
+    setViewHistory([]);
+    setActiveView('hub');
+    initialNotifLoadedRef.current = false;
+    seenNotifIdsRef.current.clear();
   };
 
-  // --- Standalone QR Routes (work directly via phone QR scan without staff login) ---
+  // --- Standalone QR Routes (strictly isolated — zero links into main staff workspace) ---
   if (pathname === '/checkin' || pathname.startsWith('/checkin/')) {
     return (
       <ClinicErrorBoundary>
         <div className="min-h-screen bg-slate-100 p-4 sm:p-6">
           <div className="max-w-3xl mx-auto space-y-4">
             <div className="bg-[#0B1B3A] text-white rounded-2xl p-4 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-3 min-w-0">
                 {(assets.health_logo || assets.police_logo) && (
-                  <img
-                    src={assets.health_logo || assets.police_logo}
-                    alt="Logo"
-                    className="w-10 h-10 object-contain"
-                  />
+                  <div className="w-11 h-11 rounded-full border-2 border-[#C89B2B] bg-white/10 overflow-hidden flex items-center justify-center shrink-0">
+                    <img
+                      src={assets.health_logo || assets.police_logo}
+                      alt="Logo"
+                      className="w-full h-full object-cover rounded-full"
+                    />
+                  </div>
                 )}
-                <div>
-                  <h1 className="text-sm sm:text-base font-extrabold">
+                <div className="min-w-0">
+                  <h1 className="text-sm sm:text-base font-extrabold truncate">
                     {t(
-                      'የቤኒሻንጉል ጉሙዝ ፖሊስ ጤና መምሪያ — የታካሚ ራስ አገዝ ምዝገባ',
-                      'BG Police Health Dept — Self Patient Registration'
+                      'የቤኒሻንጉል ጉሙዝ ፖሊስ ጤና መምሪያ ዲጂታል ሲስተም — የታካሚ ራስ አገዝ ምዝገባ',
+                      'BG Police Health Dept. Digital System — Self Patient Registration'
                     )}
                   </h1>
                   <p className="text-xs text-slate-300">
@@ -509,9 +750,29 @@ export function ClinicApp() {
         <PatientHistoryPortal
           initialCardNumber={decodeURIComponent(cardNum)}
           standalone
+          lockedToInitialCard
           assets={assets}
           lang={lang}
           onChangeLang={changeLang}
+        />
+      </ClinicErrorBoundary>
+    );
+  }
+
+  if (pathname === '/my-card' || pathname.startsWith('/my-card/')) {
+    const cardNum = pathname.replace(/^\/my-card\/?/, '').split('/')[0] || '';
+    return (
+      <ClinicErrorBoundary>
+        <PatientHistoryPortal
+          initialCardNumber={decodeURIComponent(cardNum)}
+          standalone
+          requireVerification
+          assets={assets}
+          lang={lang}
+          onChangeLang={changeLang}
+          onBackToLogin={() => {
+            window.location.href = '/';
+          }}
         />
       </ClinicErrorBoundary>
     );
@@ -541,134 +802,242 @@ export function ClinicApp() {
 
   // Login Gate
   if (!currentUser) {
+    const emblemSrc = assets.police_logo || assets.health_logo;
     return (
       <ClinicErrorBoundary>
-        <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl shadow-lg overflow-hidden">
-            <div className="bg-[#0B1B3A] text-white p-6 text-center space-y-3 relative">
-              <button
-                type="button"
-                onClick={() => changeLang(lang === 'am' ? 'en' : 'am')}
-                className="absolute top-4 right-4 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-bold flex items-center gap-1"
-              >
-                <Languages size={13} />
-                <span>{lang === 'am' ? 'EN' : 'አማ'}</span>
-              </button>
+        <div className="relative min-h-screen overflow-hidden bg-gradient-to-br from-[#06182c] via-[#09322b] to-[#081d38] flex flex-col items-center justify-between px-4 py-6 sm:py-8">
+          {/* Scenic Green Plain & Sea Watermark Background */}
+          <img
+            src={loginLandscapeBg}
+            alt=""
+            aria-hidden="true"
+            className="pointer-events-none select-none fixed inset-0 w-full h-full object-cover opacity-25 mix-blend-luminosity"
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none fixed inset-0 bg-gradient-to-b from-[#06182c]/70 via-[#083029]/45 to-[#06182c]/85"
+          />
 
-              <div className="flex items-center justify-center gap-3">
-                {assets.eth_flag && (
-                  <img
-                    src={assets.eth_flag}
-                    alt="Ethiopia"
-                    className="w-9 h-6 object-cover rounded shadow-sm"
-                  />
+          {/* Top Bar */}
+          <div className="relative z-10 w-full max-w-5xl flex items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/10 backdrop-blur-md border border-emerald-400/30 text-[11px] font-bold text-emerald-200">
+              <ShieldCheck size={13} className="text-[#fbbf24]" />
+              <span>
+                {t(
+                  'የቤኒሻንጉል ጉሙዝ ፖሊስ ጤና መምሪያ ዲጂታል ሲስተም • የውስጥ የተጠበቀ',
+                  'BG Police Health Dept. Digital System • Internal Protected'
                 )}
-                <div className="w-16 h-16 rounded-2xl bg-white/10 border border-[#C89B2B] flex items-center justify-center overflow-hidden">
-                  {assets.health_logo || assets.police_logo ? (
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => changeLang(lang === 'am' ? 'en' : 'am')}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 backdrop-blur-md border border-white/20 text-white text-xs font-bold flex items-center gap-1.5 transition-colors"
+            >
+              <Languages size={14} className="text-[#fbbf24]" />
+              <span>{lang === 'am' ? 'English' : 'አማርኛ'}</span>
+            </button>
+          </div>
+
+          {/* Center Login Stack */}
+          <div className="relative z-10 w-full max-w-lg my-4 flex flex-col items-center">
+            {/* Scenic Emblem: Left Waving Flag | Center Rotating Circular Logo | Right Waving Flag */}
+            <div className="flex items-end justify-center gap-4 sm:gap-7 mb-4">
+              {/* Left Flagpole + Ethiopian Flag */}
+              <div className="flex items-start pb-1">
+                <div className="w-1.5 h-16 sm:h-20 rounded-full bg-gradient-to-b from-amber-300 via-slate-200 to-slate-500 shadow" />
+                <div className="-ml-0.5 mt-0.5 w-16 h-10 sm:w-20 sm:h-12 rounded-r-md overflow-hidden shadow-lg border border-white/30 animate-flag-wave">
+                  {assets.eth_flag ? (
                     <img
-                      src={assets.health_logo || assets.police_logo}
-                      alt="Health Logo"
-                      className="w-14 h-14 object-contain"
+                      src={assets.eth_flag}
+                      alt="Ethiopian Flag"
+                      className="w-full h-full object-cover"
                     />
                   ) : (
-                    <Shield size={32} className="text-[#C89B2B]" />
+                    <div className="w-full h-full flex flex-col">
+                      <div className="flex-1 bg-[#009a44]" />
+                      <div className="flex-1 bg-[#fedd00]" />
+                      <div className="flex-1 bg-[#ef3340]" />
+                    </div>
                   )}
                 </div>
-                {assets.bgr_flag && (
-                  <img
-                    src={assets.bgr_flag}
-                    alt="BGR"
-                    className="w-9 h-6 object-cover rounded shadow-sm"
-                  />
-                )}
               </div>
 
-              <div>
-                <h1 className="text-base sm:text-lg font-extrabold leading-snug">
-                  {t(
-                    'የቤኒሻንጉል ጉሙዝ ፖሊስ ጤና መምሪያ ሲስተም',
-                    'Benishangul-Gumuz Police Health Dept.'
+              {/* Center Floating & Slowly Rotating Circular Police Logo (NO square box) */}
+              <div className="relative flex items-center justify-center">
+                <div
+                  aria-hidden="true"
+                  className="absolute -inset-2 rounded-full bg-gradient-to-tr from-[#fbbf24]/50 via-emerald-400/40 to-sky-400/50 blur-md"
+                />
+                <div className="relative w-24 h-24 sm:w-28 sm:h-28 rounded-full p-1 bg-gradient-to-br from-[#fbbf24] via-emerald-400 to-[#fbbf24] shadow-2xl animate-logo-spin-float">
+                  <div className="w-full h-full rounded-full bg-white/95 overflow-hidden flex items-center justify-center">
+                    {emblemSrc ? (
+                      <img
+                        src={emblemSrc}
+                        alt="Police Health Circular Logo"
+                        className="w-full h-full object-cover rounded-full"
+                      />
+                    ) : (
+                      <Shield size={46} className="text-[#0B1B3A]" />
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Right Flagpole + Benishangul-Gumuz Regional Flag */}
+              <div className="flex items-start pb-1">
+                <div className="-mr-0.5 mt-0.5 w-16 h-10 sm:w-20 sm:h-12 rounded-l-md overflow-hidden shadow-lg border border-white/30 animate-flag-wave-reverse">
+                  {assets.bgr_flag ? (
+                    <img
+                      src={assets.bgr_flag}
+                      alt="Benishangul-Gumuz Flag"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex flex-col">
+                      <div className="flex-1 bg-[#0f172a]" />
+                      <div className="flex-1 bg-[#009a44]" />
+                      <div className="flex-1 bg-[#fbbf24]" />
+                    </div>
                   )}
-                </h1>
-                <p className="text-xs text-slate-300 mt-1">
-                  {t(
-                    'የታካሚ ካርድ፣ ህክምና፣ ላብ፣ ፋርማሲ እና የባለሙያ አቴንዳንስ',
-                    'Digital Medical Card, Clinical Workflow, Pharmacy & Attendance'
-                  )}
-                </p>
+                </div>
+                <div className="w-1.5 h-16 sm:h-20 rounded-full bg-gradient-to-b from-amber-300 via-slate-200 to-slate-500 shadow" />
               </div>
             </div>
 
-            <form onSubmit={handleLogin} className="p-6 space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  {t('የተጠቃሚ ስም (Username)', 'Username')}
-                </label>
-                <input
-                  type="text"
-                  required
-                  autoFocus
-                  value={loginUsername}
-                  onChange={(e) => setLoginUsername(e.target.value)}
-                  placeholder="admin"
-                  className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[#0B1B3A]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  {t('የይለፍ ቃል (Password)', 'Password')}
-                </label>
-                <input
-                  type="password"
-                  required
-                  value={loginPassword}
-                  onChange={(e) => setLoginPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#0B1B3A]"
-                />
-              </div>
-
-              {loginError && (
-                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-semibold">
-                  {loginError}
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={loginLoading}
-                className="w-full min-h-[48px] rounded-xl bg-[#0B1B3A] hover:bg-[#132954] text-white text-sm font-bold flex items-center justify-center gap-2 disabled:opacity-60"
-              >
-                {loginLoading ? (
-                  <Loader2 size={18} className="animate-spin" />
-                ) : (
-                  <Lock size={17} />
+            {/* Colorful Institutional Headings */}
+            <div className="text-center mb-4 px-2">
+              <h1 className="text-xl sm:text-2xl font-black tracking-tight bg-gradient-to-r from-[#fef08a] via-[#ffffff] to-[#6ee7b7] bg-clip-text text-transparent drop-shadow-[0_2px_8px_rgba(0,0,0,0.65)] leading-snug">
+                {t(
+                  'የቤኒሻንጉል ጉሙዝ ፖሊስ ጤና መምሪያ ዲጂታል ሲስተም',
+                  'Benishangul-Gumuz Police Health Dept. Digital System'
                 )}
-                <span>{loginLoading ? t('በመግባት ላይ...', 'Signing in...') : t('ግባ (Login)', 'Sign In')}</span>
-              </button>
+              </h1>
+              <p className="text-xs sm:text-sm font-bold text-[#fde68a] mt-1 drop-shadow">
+                {t(
+                  'የታካሚ ካርድ፣ ህክምና፣ ላቦራቶሪ፣ ፋርማሲ፣ ብልህ አጋዥ፣ ሪፖርት እና የባለሙያ አቴንዳንስ',
+                  'Digital Medical Cards, Clinical Flow, Lab, Pharmacy, AI Clinical Helper & Attendance'
+                )}
+              </p>
+            </div>
 
-              <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
-                <span>
-                  {t('መጀመሪያ መግቢያ፡', 'Default setup:')} <strong className="font-mono">admin / admin</strong>
-                </span>
-                <div className="flex gap-2">
+            {/* Login Card */}
+            <div className="w-full bg-white/95 backdrop-blur-md border border-emerald-200/70 rounded-2xl shadow-2xl overflow-hidden">
+              <div className="h-1.5 w-full flex">
+                <div className="flex-1 bg-[#047857]" />
+                <div className="flex-1 bg-[#f59e0b]" />
+                <div className="flex-1 bg-[#dc2626]" />
+                <div className="flex-1 bg-[#0B1B3A]" />
+              </div>
+
+              <form onSubmit={handleLogin} className="p-5 sm:p-6 space-y-4">
+                <div>
+                  <label className="block text-xs font-extrabold text-[#0B1B3A] mb-1">
+                    {t('የተጠቃሚ ስም (Username)', 'Username')}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    autoFocus
+                    value={loginUsername}
+                    onChange={(e) => setLoginUsername(e.target.value)}
+                    placeholder="admin"
+                    className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-extrabold text-[#0B1B3A] mb-1">
+                    {t('የይለፍ ቃል (Password)', 'Password')}
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    value={loginPassword}
+                    onChange={(e) => setLoginPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  />
+                </div>
+
+                {loginError && (
+                  <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-semibold">
+                    {loginError}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={loginLoading || lockSecondsLeft > 0}
+                  className="w-full min-h-[48px] rounded-xl bg-gradient-to-r from-[#0B1B3A] via-[#0f3460] to-[#047857] hover:brightness-110 text-white text-sm font-extrabold flex items-center justify-center gap-2 shadow-md transition-all disabled:opacity-60"
+                >
+                  {loginLoading ? (
+                    <Loader2 size={18} className="animate-spin" />
+                  ) : (
+                    <Lock size={17} className="text-[#fbbf24]" />
+                  )}
+                  <span>
+                    {lockSecondsLeft > 0
+                      ? t(`ተቆልፏል (${lockSecondsLeft} ሰከንድ ይጠብቁ)`, `Locked (${lockSecondsLeft}s)`)
+                      : loginLoading
+                      ? t('በመግባት ላይ...', 'Signing in...')
+                      : t('ወደ ሲስተም ግባ (Login)', 'Sign In')}
+                  </span>
+                </button>
+
+                {/* Isolated Public / Self-Service Links */}
+                <div className="pt-3 border-t border-slate-200 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                    <span>
+                      {t('መጀመሪያ መግቢያ፡', 'Default setup:')}{' '}
+                      <strong className="font-mono text-[#0B1B3A]">admin / admin</strong>
+                    </span>
+                    <div className="flex flex-wrap gap-3">
+                      <a href="/live" className="font-extrabold text-[#047857] hover:underline">
+                        {t('ቀጥታ ወረፋ', 'Live Screen')}
+                      </a>
+                      <a href="/attendance" className="font-extrabold text-[#1d4ed8] hover:underline">
+                        {t('QR አቴንዳንስ', 'QR Attendance')}
+                      </a>
+                    </div>
+                  </div>
                   <a
-                    href="/live"
-                    className="font-bold text-[#0B1B3A] underline"
+                    href="/my-card"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-900 text-xs font-extrabold flex items-center justify-center gap-2 transition-colors"
                   >
-                    {t('ቀጥታ ወረፋ', 'Live Screen')}
-                  </a>
-                  <a
-                    href="/attendance"
-                    className="font-bold text-[#0B1B3A] underline"
-                  >
-                    {t('QR አቴንዳንስ', 'QR Attendance')}
+                    <CreditCard size={15} className="text-emerald-700 shrink-0" />
+                    <span>
+                      {t(
+                        'ታካሚ ነዎት? የራስዎን ካርድ እና የህክምና ታሪክ ይመልከቱ',
+                        'Patient Portal: View Your Own Card & Medical History'
+                      )}
+                    </span>
                   </a>
                 </div>
+              </form>
+            </div>
+
+            {/* Motto Between Login Card & Bottom Credit */}
+            <div className="mt-5 text-center px-3">
+              <div className="inline-block px-5 py-2.5 rounded-2xl bg-white/10 backdrop-blur-md border border-[#fbbf24]/50 shadow-lg">
+                <p className="text-base sm:text-xl font-black tracking-wide bg-gradient-to-r from-[#fef08a] via-[#6ee7b7] to-[#fde047] bg-clip-text text-transparent drop-shadow-[0_2px_6px_rgba(0,0,0,0.8)]">
+                  በጀግንነት መጠበቅ በሰብዓዊነት ማገልገል
+                </p>
               </div>
-            </form>
+            </div>
           </div>
+
+          {/* Bottom Colorful Developer / Institution Credit */}
+          <footer className="relative z-10 w-full max-w-4xl text-center pb-1">
+            <div className="inline-flex flex-wrap items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#061529]/80 backdrop-blur-md border border-emerald-400/35 shadow-md">
+              <span className="text-xs sm:text-sm font-extrabold bg-gradient-to-r from-[#a7f3d0] via-[#fef9c3] to-[#7dd3fc] bg-clip-text text-transparent">
+                ይህ ሲስተም የበለፀገዉ በቤኒሻንጉል ጉሙዝ ክልል ፖሊስ ኮሚሽን ቴክኖሎጂ ማስፋፊያ እና መረጃ ማዕከል
+              </span>
+              <span className="px-2 py-0.5 rounded-md bg-gradient-to-r from-[#f59e0b] to-[#d97706] text-[#0B1B3A] text-xs font-black tracking-wide shadow-xs">
+                (by D.I BY )
+              </span>
+            </div>
+          </footer>
         </div>
       </ClinicErrorBoundary>
     );
@@ -694,6 +1063,30 @@ export function ClinicApp() {
   const upcomingAppointments = visits.filter(
     (v) => v.appointment?.date && v.appointment.status === 'scheduled'
   );
+
+  const openConsultCount = consultations.filter((c) => c.status === 'open').length;
+
+  const mapRoleToAssistantDept = (role?: string): AssistantDepartment => {
+    if (role === 'Doctor') return 'doctor';
+    if (role === 'Lab') return 'lab';
+    if (role === 'Pharmacy') return 'pharmacy';
+    if (role === 'Injection') return 'injection';
+    if (role === 'CardRoom') return 'card_room';
+    return 'general';
+  };
+
+  const openAssistantWithContext = (opts?: {
+    department?: AssistantDepartment;
+    contextSummary?: string;
+    cardNumber?: string;
+    visitId?: string;
+  }) => {
+    setAssistantDept(opts?.department || mapRoleToAssistantDept(currentUser.role));
+    setAssistantContext(opts?.contextSummary || '');
+    setAssistantCardNumber(opts?.cardNumber || '');
+    setAssistantVisitId(opts?.visitId || '');
+    setAssistantModalOpen(true);
+  };
 
   const navItems: {
     id: ClinicView;
@@ -729,19 +1122,27 @@ export function ClinicApp() {
       badge: pharmacyWaiting
     },
     {
+      id: 'assistant',
+      labelAm: 'ብልህ አጋዥ እና ምክክር',
+      labelEn: 'AI Helper & Consult',
+      icon: Sparkles,
+      badge: openConsultCount
+    },
+    {
       id: 'appointments',
       labelAm: 'ቀጠሮዎች',
       labelEn: 'Appointments',
       icon: Calendar,
       badge: upcomingAppointments.length
     },
+    { id: 'reports', labelAm: 'አጠቃላይ ሪፖርት', labelEn: 'Reports & Export', icon: BarChart3 },
     { id: 'live_screen', labelAm: 'ቀጥታ ወረፋ ስክሪን', labelEn: 'Live Queue Screen', icon: Monitor },
     { id: 'attendance', labelAm: 'አቴንዳንስ እና ዲዉቲ', labelEn: 'Attendance & Duty', icon: UserCheck },
-    { id: 'history', labelAm: 'የታካሚ ታሪክ', labelEn: 'Back History', icon: History },
+    { id: 'history', labelAm: 'የታካሚ ታሪክ', labelEn: 'Patient History', icon: History },
     {
       id: 'admin',
-      labelAm: 'አስተዳደር እና ሎጎ',
-      labelEn: 'Admin & Assets',
+      labelAm: 'አስተዳደር እና ደህንነት',
+      labelEn: 'Admin & Security',
       icon: Settings,
       adminOnly: true
     }
@@ -750,12 +1151,55 @@ export function ClinicApp() {
   const visibleNav = navItems.filter(
     (item) => !item.adminOnly || currentUser.role === 'Administrator'
   );
+  const currentNavMeta = navItems.find((n) => n.id === activeView);
+
+  const relevantNotifications = notifications.filter(
+    (n) =>
+      !n.target_role ||
+      n.target_role === 'all' ||
+      n.target_role === currentUser.role ||
+      currentUser.role === 'Administrator'
+  );
+  const unreadNotifications = relevantNotifications.filter(
+    (n) => !n.read_by?.includes(currentUser.id)
+  );
+
+  const handleOpenNotification = async (n: ClinicNotification) => {
+    if (!n.read_by?.includes(currentUser.id)) {
+      await markNotificationRead(n.id, currentUser.id);
+    }
+    setNotifOpen(false);
+    setToastNotif(null);
+    if (n.type === 'consult') {
+      navigateTo('assistant');
+    } else if (n.type === 'report') {
+      navigateTo('reports');
+    } else if (n.type === 'lab') {
+      navigateTo('doctor');
+    } else if (n.type === 'injection') {
+      navigateTo('pharmacy');
+    } else if (n.type === 'pharmacy' || n.type === 'alert') {
+      navigateTo('pharmacy');
+    } else if (n.type === 'dispatch') {
+      const target = (n.to_department || '').toLowerCase();
+      if (target.includes('injection') || target.includes('መርፌ')) navigateTo('injection');
+      else if (target.includes('lab') || target.includes('ላብ')) navigateTo('lab');
+      else if (target.includes('pharmacy') || target.includes('ፋርማሲ')) navigateTo('pharmacy');
+      else navigateTo('doctor');
+    }
+  };
+
+  const handleMarkAllRead = async () => {
+    await Promise.all(
+      unreadNotifications.slice(0, 30).map((n) => markNotificationRead(n.id, currentUser.id))
+    );
+  };
 
   return (
     <ClinicErrorBoundary>
       <div className="min-h-screen bg-slate-100 flex flex-col">
         {/* Top Header */}
-        <header className="sticky top-0 z-30 bg-[#0B1B3A] text-white border-b border-white/10 px-3 sm:px-5 h-16 flex items-center justify-between gap-3">
+        <header className="no-print sticky top-0 z-30 bg-[#0B1B3A] text-white border-b border-white/10 px-3 sm:px-5 h-16 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
@@ -766,12 +1210,12 @@ export function ClinicApp() {
               {mobileMenuOpen ? <X size={20} /> : <Menu size={20} />}
             </button>
 
-            <div className="w-10 h-10 rounded-xl bg-white/10 border border-[#C89B2B]/60 flex items-center justify-center overflow-hidden shrink-0">
+            <div className="w-10 h-10 rounded-full bg-white/10 border-2 border-[#C89B2B] flex items-center justify-center overflow-hidden shrink-0">
               {assets.health_logo || assets.police_logo ? (
                 <img
                   src={assets.health_logo || assets.police_logo}
                   alt="Health Logo"
-                  className="w-8 h-8 object-contain"
+                  className="w-full h-full object-cover rounded-full"
                 />
               ) : (
                 <Shield size={20} className="text-[#C89B2B]" />
@@ -779,16 +1223,36 @@ export function ClinicApp() {
             </div>
 
             <div className="min-w-0">
-              <div className="text-sm font-extrabold truncate">
-                {t('የቤኒሻንጉል ጉሙዝ ፖሊስ ጤና መምሪያ', 'BG Police Health Department')}
+              <div className="text-xs sm:text-sm font-extrabold truncate">
+                {t(
+                  'የቤኒሻንጉል ጉሙዝ ፖሊስ ጤና መምሪያ ዲጂታል ሲስተም',
+                  'BG Police Health Dept. Digital System'
+                )}
               </div>
-              <div className="text-[11px] text-slate-300 truncate">
-                {currentUser.full_name} • <span className="text-[#C89B2B] font-bold">{currentUser.role}</span>
+              <div className="text-[11px] text-slate-300 truncate flex items-center gap-1.5">
+                <span>{currentUser.full_name}</span>
+                <span>•</span>
+                <span className="text-[#C89B2B] font-bold">{currentUser.role}</span>
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 relative">
+            <button
+              type="button"
+              onClick={() => openAssistantWithContext()}
+              className="min-h-[40px] px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              title={t('ብልህ የህክምና አጋዥ እና ምክክር', 'Clinical AI Helper & Consult')}
+            >
+              <Sparkles size={15} className="text-amber-300" />
+              <span className="hidden md:inline">{t('ብልህ አጋዥ', 'AI Helper')}</span>
+              {openConsultCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded bg-amber-300 text-[#0B1B3A] text-[10px] font-black">
+                  {openConsultCount}
+                </span>
+              )}
+            </button>
+
             <button
               type="button"
               onClick={() => setQuickScannerOpen(true)}
@@ -799,6 +1263,91 @@ export function ClinicApp() {
               <span className="hidden sm:inline">{t('ፈጣን QR ስካን', 'Quick QR Scan')}</span>
               <span className="sm:hidden">{t('ስካን', 'Scan')}</span>
             </button>
+
+            {/* Real-time Notification Bell */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setNotifOpen((v) => !v)}
+                className="relative min-w-[40px] min-h-[40px] px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white flex items-center justify-center shrink-0"
+                aria-label={t('ማሳወቂያዎች', 'Notifications')}
+              >
+                <Bell size={17} />
+                {unreadNotifications.length > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-black flex items-center justify-center tabular-nums border border-[#0B1B3A]">
+                    {unreadNotifications.length > 99 ? '99+' : unreadNotifications.length}
+                  </span>
+                )}
+              </button>
+
+              {notifOpen && (
+                <div className="absolute right-0 mt-2 w-80 sm:w-96 max-w-[calc(100vw-24px)] bg-white text-slate-900 rounded-2xl border border-slate-200 shadow-2xl overflow-hidden z-50">
+                  <div className="px-4 py-3 bg-[#0B1B3A] text-white flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Bell size={15} className="text-[#C89B2B]" />
+                      <span className="text-xs font-extrabold">
+                        {t('የክፍሎች እና ሪፖርት ማሳወቂያዎች', 'Department & Report Alerts')}
+                      </span>
+                    </div>
+                    {unreadNotifications.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleMarkAllRead}
+                        className="text-[11px] font-bold text-emerald-300 hover:text-emerald-200 inline-flex items-center gap-1"
+                      >
+                        <CheckCheck size={13} />
+                        <span>{t('ሁሉንም አንብብ', 'Mark all read')}</span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="max-h-96 overflow-y-auto divide-y divide-slate-100">
+                    {relevantNotifications.length === 0 ? (
+                      <div className="py-10 text-center text-xs text-slate-400">
+                        {t('ምንም ማሳወቂያ የለም።', 'No notifications yet.')}
+                      </div>
+                    ) : (
+                      relevantNotifications.slice(0, 30).map((n) => {
+                        const isUnread = !n.read_by?.includes(currentUser.id);
+                        return (
+                          <button
+                            key={n.id}
+                            type="button"
+                            onClick={() => handleOpenNotification(n)}
+                            className={`w-full text-left px-4 py-3 hover:bg-slate-50 transition-colors flex flex-col gap-1 ${
+                              isUnread ? 'bg-amber-50/60' : ''
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-extrabold text-[#0B1B3A] truncate">
+                                {lang === 'am' ? n.title_am : n.title_en || n.title_am}
+                              </span>
+                              {isUnread && (
+                                <span className="w-2 h-2 rounded-full bg-rose-600 shrink-0" />
+                              )}
+                            </div>
+                            <p className="text-[11px] text-slate-600 line-clamp-2">
+                              {lang === 'am' ? n.message_am : n.message_en || n.message_am}
+                            </p>
+                            <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-400">
+                              {n.from_department && (
+                                <span className="font-bold text-slate-600">{n.from_department}</span>
+                              )}
+                              {n.to_department && (
+                                <span>→ {n.to_department}</span>
+                              )}
+                              <span className="ml-auto font-mono">
+                                {(n.created_at || '').slice(11, 16)}
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
             <button
               type="button"
               onClick={() => changeLang(lang === 'am' ? 'en' : 'am')}
@@ -820,7 +1369,7 @@ export function ClinicApp() {
 
         <div className="flex-1 flex relative">
           {/* Desktop Sidebar */}
-          <aside className="hidden lg:flex flex-col w-64 bg-white border-r border-slate-200 p-3 gap-1 shrink-0">
+          <aside className="no-print hidden lg:flex flex-col w-64 bg-white border-r border-slate-200 p-3 gap-1 shrink-0">
             {visibleNav.map((item) => {
               const Icon = item.icon;
               const active = activeView === item.id;
@@ -828,7 +1377,7 @@ export function ClinicApp() {
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setActiveView(item.id)}
+                  onClick={() => navigateTo(item.id)}
                   className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-bold flex items-center justify-between transition-colors ${
                     active
                       ? 'bg-[#0B1B3A] text-white'
@@ -857,7 +1406,7 @@ export function ClinicApp() {
           {mobileMenuOpen && (
             <div
               onClick={() => setMobileMenuOpen(false)}
-              className="fixed inset-0 z-40 bg-black/50 lg:hidden"
+              className="no-print fixed inset-0 z-40 bg-black/50 lg:hidden"
             >
               <div
                 onClick={(e) => e.stopPropagation()}
@@ -874,7 +1423,7 @@ export function ClinicApp() {
                       key={item.id}
                       type="button"
                       onClick={() => {
-                        setActiveView(item.id);
+                        navigateTo(item.id);
                         setMobileMenuOpen(false);
                       }}
                       className={`w-full min-h-[46px] px-3.5 py-2 rounded-xl text-xs font-bold flex items-center justify-between ${
@@ -899,6 +1448,35 @@ export function ClinicApp() {
 
           {/* Main Workspace */}
           <main className="flex-1 p-3 sm:p-5 lg:p-6 min-w-0 max-w-7xl mx-auto w-full">
+            {/* Universal Back Navigation Bar (visible on every station/subpage) */}
+            {activeView !== 'hub' && (
+              <div className="no-print mb-4 bg-white border border-slate-200 rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-xs">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <button
+                    type="button"
+                    onClick={goBack}
+                    className="min-h-[40px] px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-[#0B1B3A] text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0"
+                  >
+                    <ArrowLeft size={15} />
+                    <span>{t('ተመለስ', 'Back')}</span>
+                  </button>
+                  {currentNavMeta && (
+                    <div className="text-xs sm:text-sm font-extrabold text-[#0B1B3A] truncate">
+                      {t(currentNavMeta.labelAm, currentNavMeta.labelEn)}
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigateTo('hub')}
+                  className="min-h-[38px] px-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-bold text-slate-700 inline-flex items-center gap-1.5 shrink-0"
+                >
+                  <LayoutGrid size={14} />
+                  <span>{t('ዋና ማዕከል', 'Command Hub')}</span>
+                </button>
+              </div>
+            )}
+
             {activeView === 'hub' && (
               <div className="space-y-5">
                 {/* Quick QR Triage Action Bar */}
@@ -955,7 +1533,7 @@ export function ClinicApp() {
                     </div>
                     <button
                       type="button"
-                      onClick={() => setActiveView('pharmacy')}
+                      onClick={() => navigateTo('pharmacy')}
                       className="px-3 py-1.5 rounded-lg bg-[#0B1B3A] text-white text-xs font-bold"
                     >
                       {t('ወደ ፋርማሲ ሂድ', 'Open Pharmacy Store')}
@@ -1013,7 +1591,7 @@ export function ClinicApp() {
                           <button
                             key={item.id}
                             type="button"
-                            onClick={() => setActiveView(item.id)}
+                            onClick={() => navigateTo(item.id)}
                             className="text-left bg-white hover:bg-slate-50 border border-slate-200 rounded-2xl p-4 flex items-center justify-between gap-3 transition-all shadow-xs"
                           >
                             <div className="flex items-center gap-3.5 min-w-0">
@@ -1051,7 +1629,7 @@ export function ClinicApp() {
                 onCompleteAndDispatch={(patient) => {
                   setPreselectedPoliceIdForReg('');
                   setPreselectedPatient(patient);
-                  setActiveView('card_room');
+                  navigateTo('card_room');
                 }}
               />
             )}
@@ -1063,12 +1641,14 @@ export function ClinicApp() {
                 staffList={staffList}
                 assets={assets}
                 lang={lang}
+                currentUserName={currentUser.full_name}
                 preselectedPatient={preselectedPatient}
-                onGoRegister={() => setActiveView('register')}
+                onGoRegister={() => navigateTo('register')}
                 onViewHistory={(cardNumber) => {
                   setHistoryCardTarget(cardNumber);
-                  setActiveView('history');
+                  navigateTo('history');
                 }}
+                onOpenAssistant={openAssistantWithContext}
               />
             )}
 
@@ -1080,13 +1660,19 @@ export function ClinicApp() {
                 lang={lang}
                 onViewPatientHistory={(cardNumber) => {
                   setHistoryCardTarget(cardNumber);
-                  setActiveView('history');
+                  navigateTo('history');
                 }}
+                onOpenAssistant={openAssistantWithContext}
               />
             )}
 
             {activeView === 'lab' && (
-              <LabView visits={visits} currentUserName={currentUser.full_name} lang={lang} />
+              <LabView
+                visits={visits}
+                currentUserName={currentUser.full_name}
+                lang={lang}
+                onOpenAssistant={openAssistantWithContext}
+              />
             )}
 
             {activeView === 'injection' && (
@@ -1094,6 +1680,7 @@ export function ClinicApp() {
                 visits={visits}
                 currentUserName={currentUser.full_name}
                 lang={lang}
+                onOpenAssistant={openAssistantWithContext}
               />
             )}
 
@@ -1103,6 +1690,16 @@ export function ClinicApp() {
                 inventory={inventory}
                 currentUserName={currentUser.full_name}
                 lang={lang}
+                onOpenAssistant={openAssistantWithContext}
+              />
+            )}
+
+            {activeView === 'assistant' && (
+              <ClinicalAssistantPanel
+                currentUser={currentUser}
+                consultations={consultations}
+                lang={lang}
+                defaultDepartment={mapRoleToAssistantDept(currentUser.role)}
               />
             )}
 
@@ -1166,18 +1763,18 @@ export function ClinicApp() {
                             type="button"
                             onClick={() => {
                               setHistoryCardTarget(v.card_number);
-                              setActiveView('history');
+                              navigateTo('history');
                             }}
                             className="min-h-[38px] px-3 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50"
                           >
-                            {t('ታሪክ እይ', 'Back History')}
+                            {t('ታሪክ እይ', 'Patient History')}
                           </button>
                           <button
                             type="button"
                             onClick={() => {
                               const pat = patients.find((p) => p.card_number === v.card_number) || null;
                               setPreselectedPatient(pat);
-                              setActiveView('card_room');
+                              navigateTo('card_room');
                             }}
                             className="min-h-[38px] px-3 rounded-xl bg-[#0B1B3A] text-white text-xs font-bold"
                           >
@@ -1189,6 +1786,19 @@ export function ClinicApp() {
                   )}
                 </div>
               </div>
+            )}
+
+            {activeView === 'reports' && (
+              <ReportsView
+                patients={patients}
+                visits={visits}
+                inventory={inventory}
+                staffList={staffList}
+                attendanceLogs={attendanceLogs}
+                assets={assets}
+                currentUser={currentUser}
+                lang={lang}
+              />
             )}
 
             {activeView === 'live_screen' && (
@@ -1213,6 +1823,7 @@ export function ClinicApp() {
                 patients={patients}
                 visits={visits}
                 assets={assets}
+                currentUserName={currentUser.full_name}
                 lang={lang}
               />
             )}
@@ -1234,6 +1845,42 @@ export function ClinicApp() {
           </main>
         </div>
 
+        {/* Live Toast Banner for Incoming Notifications */}
+        {toastNotif && (
+          <div className="no-print fixed bottom-4 right-4 z-50 w-80 sm:w-96 max-w-[calc(100vw-32px)] bg-[#0B1B3A] text-white border border-[#C89B2B] rounded-2xl p-4 shadow-2xl flex items-start gap-3">
+            <div className="w-9 h-9 rounded-full bg-[#C89B2B]/20 text-[#C89B2B] flex items-center justify-center shrink-0">
+              <Bell size={18} />
+            </div>
+            <div className="flex-1 min-w-0">
+              <div className="text-xs font-extrabold text-[#fef08a] truncate">
+                {lang === 'am' ? toastNotif.title_am : toastNotif.title_en || toastNotif.title_am}
+              </div>
+              <p className="text-[11px] text-slate-200 mt-0.5 line-clamp-2">
+                {lang === 'am' ? toastNotif.message_am : toastNotif.message_en || toastNotif.message_am}
+              </p>
+              <div className="mt-2 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleOpenNotification(toastNotif)}
+                  className="px-2.5 py-1 rounded-lg bg-[#C89B2B] text-[#0B1B3A] text-[11px] font-extrabold"
+                >
+                  {t('ክፈት', 'Open')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    markNotificationRead(toastNotif.id, currentUser.id);
+                    setToastNotif(null);
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-white/10 text-slate-200 text-[11px] font-bold"
+                >
+                  {t('ዝጋ', 'Dismiss')}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         <QuickQRScannerOverlay
           open={quickScannerOpen}
           onClose={() => setQuickScannerOpen(false)}
@@ -1242,17 +1889,30 @@ export function ClinicApp() {
           staffList={staffList}
           onCheckInPatient={(patient) => {
             setPreselectedPatient(patient);
-            setActiveView('card_room');
+            navigateTo('card_room');
           }}
           onViewPatientHistory={(cardNumber) => {
             setHistoryCardTarget(cardNumber);
-            setActiveView('history');
+            navigateTo('history');
           }}
           onRegisterPoliceMember={(policeIdNumber) => {
             setPreselectedPoliceIdForReg(policeIdNumber);
-            setActiveView('register');
+            navigateTo('register');
           }}
-          onOpenAttendancePage={() => setActiveView('attendance')}
+          onOpenAttendancePage={() => navigateTo('attendance')}
+        />
+
+        <ClinicalAssistantPanel
+          asModal
+          open={assistantModalOpen}
+          onClose={() => setAssistantModalOpen(false)}
+          currentUser={currentUser}
+          consultations={consultations}
+          lang={lang}
+          defaultDepartment={assistantDept}
+          prefillContext={assistantContext}
+          prefillCardNumber={assistantCardNumber}
+          prefillVisitId={assistantVisitId}
         />
       </div>
     </ClinicErrorBoundary>

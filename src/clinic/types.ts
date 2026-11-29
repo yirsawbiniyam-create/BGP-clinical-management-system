@@ -20,6 +20,8 @@ export type ClinicView =
   | 'live_screen'
   | 'attendance'
   | 'history'
+  | 'reports'
+  | 'assistant'
   | 'admin';
 
 export interface PoliceIDRecord {
@@ -287,6 +289,74 @@ export interface ClinicAssets {
   commissioner_signature?: string;
 }
 
+export type ClinicNotificationType =
+  | 'dispatch'
+  | 'lab'
+  | 'injection'
+  | 'pharmacy'
+  | 'report'
+  | 'alert'
+  | 'consult';
+
+export interface ClinicNotification {
+  id: string;
+  title_am: string;
+  title_en: string;
+  message_am: string;
+  message_en: string;
+  type: ClinicNotificationType;
+  target_role?: string;
+  from_department?: string;
+  to_department?: string;
+  card_number?: string;
+  visit_id?: string;
+  created_by: string;
+  read_by: string[];
+  created_at: string;
+}
+
+export type ClinicConsultationCategory =
+  | 'clinical'
+  | 'lab'
+  | 'pharmacy'
+  | 'referral'
+  | 'injection'
+  | 'general';
+
+export interface ClinicConsultationReply {
+  id: string;
+  by_name: string;
+  by_role: string;
+  text: string;
+  created_at: string;
+}
+
+export interface ClinicConsultation {
+  id: string;
+  card_number?: string;
+  visit_id?: string;
+  from_department: string;
+  to_department: string;
+  category: ClinicConsultationCategory;
+  question: string;
+  ai_guidance?: string;
+  image_data_url?: string;
+  status: 'open' | 'answered' | 'resolved';
+  created_by_name: string;
+  created_by_role: ClinicRole;
+  replies: ClinicConsultationReply[];
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface ClinicalAssistResponse {
+  summary: string;
+  action_steps: string[];
+  red_flags_and_referral: string[];
+  department_collaboration: string;
+  disclaimer: string;
+}
+
 export const ID_CARD_BACKGROUND =
   'linear-gradient(135deg, #fbbf24 0%, #fcd34d 40%, #ffedd5 60%, #fff7ed 100%)';
 
@@ -297,6 +367,15 @@ export const sanitizeText = (val: unknown, maxLen = 200): string => {
   if (typeof val === 'number') return String(val).trim().slice(0, maxLen);
   if (typeof val !== 'string') return '';
   return val.replace(/[\u0000-\u001F\u007F<>]/g, '').trim().slice(0, maxLen);
+};
+
+export const sanitizeImageDataUrl = (val: unknown): string => {
+  if (typeof val !== 'string') return '';
+  const trimmed = val.trim();
+  if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  return '';
 };
 
 export const todayDateKey = (): string => new Date().toISOString().split('T')[0];

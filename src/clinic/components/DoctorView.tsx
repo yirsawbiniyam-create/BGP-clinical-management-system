@@ -11,7 +11,8 @@ import {
   Plus,
   Trash2,
   History,
-  Send
+  Send,
+  Sparkles
 } from 'lucide-react';
 import { doc, updateDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
@@ -26,7 +27,12 @@ import {
   getInventoryExpiryStatus,
   todayDateKey
 } from '../types';
-import { handleFirestoreError, OperationType, syncQueueDisplay } from '../firestoreService';
+import {
+  handleFirestoreError,
+  OperationType,
+  sendClinicNotification,
+  syncQueueDisplay
+} from '../firestoreService';
 
 interface DoctorViewProps {
   visits: ClinicVisit[];
@@ -34,6 +40,12 @@ interface DoctorViewProps {
   currentUserName: string;
   lang: LangMode;
   onViewPatientHistory: (cardNumber: string) => void;
+  onOpenAssistant?: (opts: {
+    department: 'doctor' | 'lab' | 'pharmacy' | 'injection' | 'card_room' | 'general';
+    contextSummary?: string;
+    cardNumber?: string;
+    visitId?: string;
+  }) => void;
 }
 
 const COMMON_LAB_TESTS = [
@@ -53,7 +65,8 @@ export function DoctorView({
   inventory,
   currentUserName,
   lang,
-  onViewPatientHistory
+  onViewPatientHistory,
+  onOpenAssistant
 }: DoctorViewProps) {
   const t = (am: string, en: string) => (lang === 'am' ? am : en);
   const today = todayDateKey();
@@ -309,6 +322,32 @@ export function DoctorView({
         updated_at: nowIso
       });
 
+      const targetRoleMap: Record<string, string> = {
+        lab: 'Lab',
+        injection: 'Injection',
+        pharmacy: 'Pharmacy',
+        completed: 'CardRoom'
+      };
+      const notifTypeMap: Record<string, 'lab' | 'injection' | 'pharmacy' | 'dispatch'> = {
+        lab: 'lab',
+        injection: 'injection',
+        pharmacy: 'pharmacy',
+        completed: 'dispatch'
+      };
+      await sendClinicNotification({
+        title_am: `ታካሚ #${activeVisit.card_number} ከሀኪም ክፍል ወደ ${nextStage} ተልኳል`,
+        title_en: `Patient #${activeVisit.card_number} routed from Doctor to ${nextStage}`,
+        message_am: `${activeVisit.patient_name_am} (ወረፋ #${activeVisit.queue_number}) በ ${currentUserName} ወደ ${nextStage} ተመርቷል።`,
+        message_en: `${activeVisit.patient_name_en || activeVisit.patient_name_am} routed by ${currentUserName} to ${nextStage}.`,
+        type: notifTypeMap[nextStage] || 'dispatch',
+        target_role: targetRoleMap[nextStage] || 'all',
+        from_department: 'Doctor Room',
+        to_department: nextStage,
+        card_number: activeVisit.card_number,
+        visit_id: activeVisit.id,
+        created_by: currentUserName
+      });
+
       setStatusMsg(
         t(
           `ካርድ #${activeVisit.card_number} ወደ ${nextStage} ተልኳል።`,
@@ -407,12 +446,32 @@ export function DoctorView({
         )}
 
         {!activeVisit ? (
-          <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center text-sm text-slate-500">
-            {t('ምርመራ ለመጀመር ከግራ በኩል ታካሚ ይምረጡ ወይም ይጥሩ።', 'Select or call a patient from the queue to begin examination.')}
+          <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-4">
+            <p className="text-sm text-slate-500">
+              {t('ምርመራ ለመጀመር ከግራ በኩል ታካሚ ይምረጡ ወይም ይጥሩ።', 'Select or call a patient from the queue to begin examination.')}
+            </p>
+            {onOpenAssistant && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenAssistant({
+                    department: 'doctor',
+                    contextSummary: t(
+                      'የሀኪም ክሊኒካዊ አጋዥ፣ ሪፈራል ውሳኔ እና የስራ ክፍሎች ምክክር',
+                      'Doctor clinical decision support, referral guidance, and inter-department consult'
+                    )
+                  })
+                }
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-extrabold cursor-pointer"
+              >
+                <Sparkles size={15} className="text-amber-300" />
+                {t('ብልህ አጋዥ / ሪፈራል እና ምክክር ክፈት', 'Open Clinical Helper, Referral & Consult')}
+              </button>
+            )}
           </div>
         ) : (
           <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 space-y-6">
-            {/* Patient Header + Back History Trigger */}
+            {/* Patient Header + Back History & Assistant Trigger */}
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-200 pb-4">
               <div>
                 <div className="text-xs font-mono font-black text-emerald-800">
@@ -433,6 +492,41 @@ export function DoctorView({
                   >
                     <UserCheck size={14} />
                     {t('ተቀበል (በምርመራ ላይ)', 'Accept into Exam')}
+                  </button>
+                )}
+                {onOpenAssistant && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const outOfStockNames = inventory
+                        .filter((i) => Number(i.quantity) <= 0)
+                        .slice(0, 8)
+                        .map((i) => i.name_en || i.name_am)
+                        .join(', ');
+                      const labSummary = (activeVisit.lab_results || [])
+                        .map((lr) => `${lr.test_name}: ${lr.result || 'pending'}`)
+                        .join('; ');
+                      const summaryParts = [
+                        activeVisit.chief_complaint ? `Chief complaint: ${activeVisit.chief_complaint}` : '',
+                        `Vitals: BP ${bp || '-'}, Temp ${temp || '-'}, Pulse ${pulse || '-'}, Weight ${weight || '-'}`,
+                        diagnosis ? `Working diagnosis: ${diagnosis}` : '',
+                        clinicalNotes ? `Notes: ${clinicalNotes}` : '',
+                        labSummary ? `Lab results: ${labSummary}` : '',
+                        outOfStockNames ? `Out of stock items in pharmacy: ${outOfStockNames}` : ''
+                      ]
+                        .filter(Boolean)
+                        .join('\n');
+                      onOpenAssistant({
+                        department: 'doctor',
+                        contextSummary: summaryParts,
+                        cardNumber: activeVisit.card_number,
+                        visitId: activeVisit.id
+                      });
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Sparkles size={14} className="text-amber-300" />
+                    {t('ብልህ አጋዥ / ሪፈራል እና ምክክር', 'Clinical Helper & Consult')}
                   </button>
                 )}
                 <button

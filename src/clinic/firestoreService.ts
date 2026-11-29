@@ -10,24 +10,31 @@ import {
   setDoc,
   updateDoc,
   where,
-  addDoc
+  addDoc,
+  arrayUnion
 } from 'firebase/firestore';
 import { signInAnonymously } from 'firebase/auth';
 import { auth, db, policeIdAuth, policeIdDb } from '../lib/firebase';
 import {
   ClinicAssets,
   ClinicAttendance,
+  ClinicConsultation,
+  ClinicConsultationReply,
   ClinicDutyRoster,
   ClinicInventoryItem,
+  ClinicNotification,
   ClinicPatient,
   ClinicQueueDisplay,
   ClinicStaff,
   ClinicStaffPresence,
   ClinicVisit,
+  ClinicalAssistResponse,
+  LangMode,
   PoliceIDRecord,
   currentMonthKey,
   getInventoryExpiryStatus,
   hashPassword,
+  sanitizeImageDataUrl,
   sanitizeText,
   todayDateKey
 } from './types';
@@ -618,5 +625,190 @@ export async function createClinicVisitAndQueue(
     return { id: ref.id, ...visitData };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, 'clinic_visits');
+  }
+}
+
+export async function updateClinicPatientCard(
+  patientId: string,
+  updates: Partial<Omit<ClinicPatient, 'id' | 'card_number' | 'police_id_number' | 'police_id_doc_id' | 'created_at'>>
+): Promise<void> {
+  await ensureAnonymousFirebaseAuth();
+  try {
+    await updateDoc(doc(db, 'clinic_patients', patientId), {
+      ...updates,
+      updated_at: new Date().toISOString()
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `clinic_patients/${patientId}`);
+  }
+}
+
+export async function sendClinicNotification(
+  payload: Omit<ClinicNotification, 'id' | 'read_by' | 'created_at'>
+): Promise<void> {
+  try {
+    await ensureAnonymousFirebaseAuth();
+    const notifId = `ntf_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    await setDoc(doc(db, 'clinic_notifications', notifId), {
+      title_am: sanitizeText(payload.title_am, 200) || 'ማሳወቂያ',
+      title_en: sanitizeText(payload.title_en, 200),
+      message_am: sanitizeText(payload.message_am, 1000) || '-',
+      message_en: sanitizeText(payload.message_en, 1000),
+      type: payload.type,
+      target_role: sanitizeText(payload.target_role || 'all', 40),
+      from_department: sanitizeText(payload.from_department || '', 120),
+      to_department: sanitizeText(payload.to_department || '', 120),
+      card_number: sanitizeText(payload.card_number || '', 20),
+      visit_id: sanitizeText(payload.visit_id || '', 128),
+      created_by: sanitizeText(payload.created_by || 'Clinic Staff', 200),
+      read_by: [],
+      created_at: new Date().toISOString()
+    });
+  } catch (err) {
+    console.warn('Notification send notice:', err);
+  }
+}
+
+export async function markNotificationRead(notifId: string, userId: string): Promise<void> {
+  if (!notifId || !userId) return;
+  try {
+    await updateDoc(doc(db, 'clinic_notifications', notifId), {
+      read_by: arrayUnion(userId)
+    });
+  } catch (err) {
+    console.warn('Mark notification read notice:', err);
+  }
+}
+
+export async function createClinicConsultation(
+  payload: Omit<ClinicConsultation, 'id' | 'replies' | 'status' | 'created_at' | 'updated_at'>
+): Promise<ClinicConsultation> {
+  await ensureAnonymousFirebaseAuth();
+  const consultId = `cns_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const nowIso = new Date().toISOString();
+  const safeDoc: Omit<ClinicConsultation, 'id'> = {
+    card_number: sanitizeText(payload.card_number || '', 20),
+    visit_id: sanitizeText(payload.visit_id || '', 128),
+    from_department: sanitizeText(payload.from_department, 120) || 'Clinic',
+    to_department: sanitizeText(payload.to_department, 120) || 'All',
+    category: payload.category,
+    question: sanitizeText(payload.question, 2000),
+    ai_guidance: sanitizeText(payload.ai_guidance || '', 4000),
+    image_data_url: sanitizeImageDataUrl(payload.image_data_url).slice(0, 580000),
+    status: 'open',
+    created_by_name: sanitizeText(payload.created_by_name, 200) || 'Clinic Staff',
+    created_by_role: payload.created_by_role,
+    replies: [],
+    created_at: nowIso,
+    updated_at: nowIso
+  };
+  try {
+    await setDoc(doc(db, 'clinic_consultations', consultId), safeDoc);
+    await sendClinicNotification({
+      title_am: `የክፍል ምክክር ጥያቄ (${safeDoc.from_department} → ${safeDoc.to_department})`,
+      title_en: `Peer Consult Request (${safeDoc.from_department} → ${safeDoc.to_department})`,
+      message_am: safeDoc.question.slice(0, 200),
+      message_en: safeDoc.question.slice(0, 200),
+      type: 'consult',
+      target_role: safeDoc.to_department === 'All' ? 'all' : safeDoc.to_department,
+      from_department: safeDoc.from_department,
+      to_department: safeDoc.to_department,
+      card_number: safeDoc.card_number,
+      visit_id: safeDoc.visit_id,
+      created_by: safeDoc.created_by_name
+    });
+    return { id: consultId, ...safeDoc };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `clinic_consultations/${consultId}`);
+  }
+}
+
+export async function replyToClinicConsultation(
+  consult: ClinicConsultation,
+  replyText: string,
+  byName: string,
+  byRole: string,
+  nextStatus: 'answered' | 'resolved' = 'answered'
+): Promise<void> {
+  await ensureAnonymousFirebaseAuth();
+  const cleanText = sanitizeText(replyText, 1200);
+  const nowIso = new Date().toISOString();
+  const nextReplies: ClinicConsultationReply[] = cleanText
+    ? [
+        ...(consult.replies || []).slice(-29),
+        {
+          id: `rpl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          by_name: sanitizeText(byName, 200) || 'Staff',
+          by_role: sanitizeText(byRole, 60) || 'Clinic',
+          text: cleanText,
+          created_at: nowIso
+        }
+      ]
+    : consult.replies || [];
+
+  try {
+    await updateDoc(doc(db, 'clinic_consultations', consult.id), {
+      replies: nextReplies,
+      status: nextStatus,
+      updated_at: nowIso
+    });
+    if (cleanText) {
+      await sendClinicNotification({
+        title_am: `ለምክክር ጥያቄዎ መልስ ተሰጥቷል (${byRole})`,
+        title_en: `Consultation Reply from ${byRole}`,
+        message_am: cleanText.slice(0, 200),
+        message_en: cleanText.slice(0, 200),
+        type: 'consult',
+        target_role: consult.created_by_role || 'all',
+        from_department: byRole,
+        to_department: consult.from_department,
+        card_number: consult.card_number,
+        visit_id: consult.visit_id,
+        created_by: byName
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `clinic_consultations/${consult.id}`);
+  }
+}
+
+export async function requestClinicalAssistance(params: {
+  department: 'doctor' | 'lab' | 'pharmacy' | 'injection' | 'card_room' | 'general';
+  question: string;
+  contextSummary?: string;
+  imageDataUrl?: string;
+  lang: LangMode;
+}): Promise<ClinicalAssistResponse> {
+  await ensureAnonymousFirebaseAuth();
+  const token = await auth.currentUser?.getIdToken();
+  if (!token) {
+    throw new Error('Authentication token unavailable. Please refresh or sign in again.');
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 35000);
+  try {
+    const resp = await fetch('/api/gemini/assist', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`
+      },
+      body: JSON.stringify({
+        department: params.department,
+        question: params.question,
+        contextSummary: params.contextSummary || '',
+        imageDataUrl: params.imageDataUrl || '',
+        lang: params.lang
+      }),
+      signal: controller.signal
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(data?.error || `Assistant request failed (${resp.status})`);
+    }
+    return data as ClinicalAssistResponse;
+  } finally {
+    clearTimeout(timer);
   }
 }

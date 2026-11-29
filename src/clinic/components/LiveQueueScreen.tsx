@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowRight,
@@ -35,6 +35,13 @@ export const LiveQueueScreen: React.FC<LiveQueueScreenProps> = ({ assets, lang }
   const [stageFilter, setStageFilter] = useState<'active' | VisitStage | 'all'>('active');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [nowClock, setNowClock] = useState(() => new Date());
+  const [recentTransitions, setRecentTransitions] = useState<
+    Record<string, { kind: 'stage' | 'status' | 'new'; seq: number }>
+  >({});
+
+  const prevStagesRef = useRef<Map<string, { stage: string; status: string }>>(new Map());
+  const initialSnapshotDoneRef = useRef(false);
+  const transitionTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   useEffect(() => {
     const timer = setInterval(() => setNowClock(new Date()), 15000);
@@ -62,6 +69,47 @@ export const LiveQueueScreen: React.FC<LiveQueueScreenProps> = ({ assets, lang }
             (d) => ({ id: d.id, ...(d.data() as any) } as ClinicQueueDisplay)
           );
           rows.sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''));
+
+          const newlyChanged: Record<string, { kind: 'stage' | 'status' | 'new'; seq: number }> =
+            {};
+          const nextMap = new Map<string, { stage: string; status: string }>();
+          const stamp = Date.now();
+
+          for (const r of rows) {
+            nextMap.set(r.id, { stage: r.current_stage, status: r.stage_status });
+            if (initialSnapshotDoneRef.current) {
+              const prev = prevStagesRef.current.get(r.id);
+              if (!prev) {
+                newlyChanged[r.id] = { kind: 'new', seq: stamp };
+              } else if (prev.stage !== r.current_stage) {
+                newlyChanged[r.id] = { kind: 'stage', seq: stamp };
+              } else if (prev.status !== r.stage_status) {
+                newlyChanged[r.id] = { kind: 'status', seq: stamp };
+              }
+            }
+          }
+
+          prevStagesRef.current = nextMap;
+          initialSnapshotDoneRef.current = true;
+
+          if (Object.keys(newlyChanged).length > 0) {
+            setRecentTransitions((prev) => ({ ...prev, ...newlyChanged }));
+            Object.keys(newlyChanged).forEach((id) => {
+              const existingTimer = transitionTimersRef.current.get(id);
+              if (existingTimer) clearTimeout(existingTimer);
+              const tmr = setTimeout(() => {
+                setRecentTransitions((curr) => {
+                  if (!curr[id]) return curr;
+                  const copy = { ...curr };
+                  delete copy[id];
+                  return copy;
+                });
+                transitionTimersRef.current.delete(id);
+              }, 3600);
+              transitionTimersRef.current.set(id, tmr);
+            });
+          }
+
           setQueueItems(rows);
         },
         (err) => handleFirestoreError(err, OperationType.LIST, 'clinic_queue_display')
@@ -85,6 +133,8 @@ export const LiveQueueScreen: React.FC<LiveQueueScreenProps> = ({ assets, lang }
       cancelled = true;
       unsubQueue?.();
       unsubStaff?.();
+      transitionTimersRef.current.forEach((tmr) => clearTimeout(tmr));
+      transitionTimersRef.current.clear();
     };
   }, []);
 
@@ -163,12 +213,12 @@ export const LiveQueueScreen: React.FC<LiveQueueScreenProps> = ({ assets, lang }
       {/* Top Institutional Monitor Header */}
       <div className="bg-[#0B1B3A] text-white rounded-2xl p-4 sm:p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3 min-w-0">
-          <div className="w-11 h-11 rounded-xl bg-white/10 border border-[#C89B2B]/60 flex items-center justify-center shrink-0 overflow-hidden">
+          <div className="w-11 h-11 rounded-full bg-white/10 border border-[#C89B2B]/70 flex items-center justify-center shrink-0 overflow-hidden">
             {assets.health_logo || assets.police_logo ? (
               <img
                 src={assets.health_logo || assets.police_logo}
                 alt="Health Logo"
-                className="w-9 h-9 object-contain"
+                className="w-full h-full object-cover rounded-full"
               />
             ) : (
               <Monitor className="text-[#C89B2B]" size={22} />
@@ -315,15 +365,36 @@ export const LiveQueueScreen: React.FC<LiveQueueScreenProps> = ({ assets, lang }
                 {t('በዚህ ክፍል ውስጥ አሁን ወረፋ የለም።', 'No patients currently in this queue.')}
               </div>
             ) : (
-              filteredQueue.map((item) => {
+              filteredQueue.map((item, idx) => {
                 const badge = statusMeta(item.stage_status);
+                const transition = recentTransitions[item.id];
+                const isStageMoving = transition?.kind === 'stage' || transition?.kind === 'new';
+                const isStatusMoving = transition?.kind === 'status';
+
                 return (
                   <div
-                    key={item.id}
-                    className="p-3.5 sm:px-5 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors"
+                    key={`${item.id}_${transition?.seq || 'stable'}`}
+                    style={
+                      !transition
+                        ? { animationDelay: `${Math.min(idx * 35, 240)}ms` }
+                        : undefined
+                    }
+                    className={`p-3.5 sm:px-5 flex flex-wrap items-center justify-between gap-3 transition-all duration-500 ease-out border-l-4 ${
+                      isStageMoving
+                        ? 'animate-queue-stage-transfer border-l-[#C89B2B] bg-amber-50/50'
+                        : isStatusMoving
+                        ? 'animate-queue-item-enter border-l-emerald-500 bg-emerald-50/30'
+                        : 'animate-queue-item-enter border-l-transparent hover:bg-slate-50/70'
+                    }`}
                   >
                     <div className="flex items-center gap-3.5">
-                      <div className="min-w-[54px] h-12 rounded-xl bg-[#0B1B3A] text-white flex flex-col items-center justify-center px-2">
+                      <div
+                        className={`min-w-[54px] h-12 rounded-xl text-white flex flex-col items-center justify-center px-2 transition-colors duration-500 ${
+                          isStageMoving
+                            ? 'bg-emerald-800 animate-queue-badge-pop shadow-sm'
+                            : 'bg-[#0B1B3A]'
+                        }`}
+                      >
                         <span className="text-[9px] uppercase tracking-wider text-[#C89B2B] font-bold">
                           {t('ወረፋ', 'Q#')}
                         </span>
@@ -333,22 +404,42 @@ export const LiveQueueScreen: React.FC<LiveQueueScreenProps> = ({ assets, lang }
                       </div>
 
                       <div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <span className="text-lg font-black text-[#0B1B3A] font-mono tabular-nums tracking-wide">
                             #{item.card_number}
                           </span>
                           <span className="text-[11px] font-semibold text-slate-400">
                             {t('ካርድ ቁጥር', 'Card No.')}
                           </span>
+                          {isStageMoving && (
+                            <span className="px-2 py-0.5 rounded-md bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-extrabold animate-queue-badge-pop">
+                              {transition?.kind === 'new'
+                                ? t('አዲስ ገብቷል', 'New Check-In')
+                                : t('ወደ አዲስ ክፍል ተዛውሯል', 'Stage Updated')}
+                            </span>
+                          )}
                         </div>
-                        <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-600 mt-0.5 flex-wrap">
-                          <span className="text-slate-400">{stageLabel(item.from_stage || 'card_room')}</span>
-                          <ArrowRight size={13} className="text-[#C89B2B]" />
-                          <span className="text-[#0B1B3A] font-bold">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-600 mt-1 flex-wrap">
+                          <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-500 transition-colors duration-300">
+                            {stageLabel(item.from_stage || 'card_room')}
+                          </span>
+                          <ArrowRight
+                            size={14}
+                            className={`text-[#C89B2B] transition-transform duration-300 ${
+                              isStageMoving ? 'animate-queue-arrow-glide' : ''
+                            }`}
+                          />
+                          <span
+                            className={`px-2.5 py-0.5 rounded-md font-bold transition-all duration-500 ${
+                              isStageMoving
+                                ? 'bg-[#0B1B3A] text-[#fef08a] animate-queue-badge-pop shadow-xs'
+                                : 'bg-blue-50 text-[#0B1B3A]'
+                            }`}
+                          >
                             {stageLabel(item.current_stage)}
                           </span>
                           {item.assigned_room && (
-                            <span className="text-slate-500">
+                            <span className="text-slate-500 transition-opacity duration-300">
                               • {item.assigned_room}
                             </span>
                           )}
@@ -363,7 +454,9 @@ export const LiveQueueScreen: React.FC<LiveQueueScreenProps> = ({ assets, lang }
                         </span>
                       )}
                       <span
-                        className={`px-2.5 py-1 rounded-lg border text-xs font-bold ${badge.cls}`}
+                        className={`px-2.5 py-1 rounded-lg border text-xs font-bold transition-all duration-500 ${
+                          transition ? 'animate-queue-badge-pop ' : ''
+                        }${badge.cls}`}
                       >
                         {badge.label}
                       </span>

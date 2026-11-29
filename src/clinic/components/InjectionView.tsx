@@ -1,17 +1,33 @@
 import React, { useMemo, useState } from 'react';
-import { Syringe, CheckCircle2, UserCheck, Calendar } from 'lucide-react';
+import { Syringe, CheckCircle2, UserCheck, Calendar, Sparkles } from 'lucide-react';
 import { doc, updateDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { ClinicVisit, LangMode, todayDateKey } from '../types';
-import { handleFirestoreError, OperationType, syncQueueDisplay } from '../firestoreService';
+import {
+  handleFirestoreError,
+  OperationType,
+  sendClinicNotification,
+  syncQueueDisplay
+} from '../firestoreService';
 
 interface InjectionViewProps {
   visits: ClinicVisit[];
   currentUserName: string;
   lang: LangMode;
+  onOpenAssistant?: (opts: {
+    department: 'doctor' | 'lab' | 'pharmacy' | 'injection' | 'card_room' | 'general';
+    contextSummary?: string;
+    cardNumber?: string;
+    visitId?: string;
+  }) => void;
 }
 
-export function InjectionView({ visits, currentUserName, lang }: InjectionViewProps) {
+export function InjectionView({
+  visits,
+  currentUserName,
+  lang,
+  onOpenAssistant
+}: InjectionViewProps) {
   const t = (am: string, en: string) => (lang === 'am' ? am : en);
   const today = todayDateKey();
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -126,6 +142,19 @@ export function InjectionView({ visits, currentUserName, lang }: InjectionViewPr
         date_key: v.date_key,
         updated_at: nowIso
       });
+      await sendClinicNotification({
+        title_am: `መርፌ ክፍል (#${v.card_number}) ወደ ${nextStage === 'pharmacy' ? 'ፋርማሲ' : 'ተጠናቋል'}`,
+        title_en: `Injection Room (#${v.card_number}) -> ${nextStage}`,
+        message_am: `${v.patient_name_am} የመርፌ አገልግሎት በ ${currentUserName} ተጠናቅቋል።`,
+        message_en: `Injection treatment for ${v.patient_name_en || v.patient_name_am} completed by ${currentUserName}.`,
+        type: nextStage === 'pharmacy' ? 'pharmacy' : 'injection',
+        target_role: nextStage === 'pharmacy' ? 'Pharmacy' : 'CardRoom',
+        from_department: 'Injection Room',
+        to_department: nextStage,
+        card_number: v.card_number,
+        visit_id: v.id,
+        created_by: currentUserName
+      });
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `clinic_visits/${v.id}`);
     } finally {
@@ -135,7 +164,7 @@ export function InjectionView({ visits, currentUserName, lang }: InjectionViewPr
 
   return (
     <div className="space-y-6">
-      <div className="bg-white rounded-2xl border border-slate-200 p-5 flex items-center justify-between">
+      <div className="bg-white rounded-2xl border border-slate-200 p-5 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-black text-[#0B1B3A] flex items-center gap-2">
             <Syringe size={20} className="text-blue-700" />
@@ -148,9 +177,34 @@ export function InjectionView({ visits, currentUserName, lang }: InjectionViewPr
             )}
           </p>
         </div>
-        <span className="font-mono text-xs font-black px-3 py-1.5 rounded-xl bg-blue-50 text-blue-900 border border-blue-200">
-          {injectionQueue.length} {t('ዛሬ', 'today')}
-        </span>
+        <div className="flex items-center gap-2.5">
+          <span className="font-mono text-xs font-black px-3 py-1.5 rounded-xl bg-blue-50 text-blue-900 border border-blue-200">
+            {injectionQueue.length} {t('ዛሬ', 'today')}
+          </span>
+          {onOpenAssistant && (
+            <button
+              type="button"
+              onClick={() =>
+                onOpenAssistant({
+                  department: 'injection',
+                  contextSummary:
+                    injectionQueue.length > 0
+                      ? `Pending injections: ${injectionQueue
+                          .flatMap((v) =>
+                            (v.injection_orders || []).map((o) => `${o.medication} (${o.dose} ${o.route})`)
+                          )
+                          .slice(0, 8)
+                          .join(', ')}`
+                      : undefined
+                })
+              }
+              className="px-3.5 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+            >
+              <Sparkles size={14} className="text-amber-300" />
+              {t('አጋዥ እና ምክክር', 'Helper & Consult')}
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">

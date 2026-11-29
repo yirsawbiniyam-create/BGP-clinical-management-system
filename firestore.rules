@@ -320,6 +320,54 @@ service cloud.firestore {
         data.role in ['Administrator', 'CardRoom', 'Doctor', 'Lab', 'Pharmacy', 'Injection'];
     }
 
+    function isValidClinicNotification(data) {
+      return data.keys().hasAll(['title_am', 'message_am', 'type', 'created_by', 'created_at']) &&
+        data.keys().hasOnly([
+          'title_am', 'title_en', 'message_am', 'message_en', 'type',
+          'target_role', 'from_department', 'to_department', 'card_number',
+          'visit_id', 'created_by', 'read_by', 'created_at'
+        ]) &&
+        data.title_am is string && data.title_am.size() > 0 && data.title_am.size() <= 200 &&
+        data.get('title_en', '') is string && data.get('title_en', '').size() <= 200 &&
+        data.message_am is string && data.message_am.size() > 0 && data.message_am.size() <= 1000 &&
+        data.get('message_en', '') is string && data.get('message_en', '').size() <= 1000 &&
+        data.type in ['dispatch', 'lab', 'injection', 'pharmacy', 'report', 'alert', 'consult'] &&
+        data.get('target_role', '') is string && data.get('target_role', '').size() <= 40 &&
+        data.get('from_department', '') is string && data.get('from_department', '').size() <= 120 &&
+        data.get('to_department', '') is string && data.get('to_department', '').size() <= 120 &&
+        data.get('card_number', '') is string && data.get('card_number', '').size() <= 20 &&
+        data.get('visit_id', '') is string && data.get('visit_id', '').size() <= 128 &&
+        data.created_by is string && data.created_by.size() > 0 && data.created_by.size() <= 200 &&
+        (!('read_by' in data) || (data.read_by is list && data.read_by.size() <= 200)) &&
+        data.created_at is string && data.created_at.size() <= 64;
+    }
+
+    function isValidClinicConsultation(data) {
+      return data.keys().hasAll([
+          'from_department', 'to_department', 'category', 'question',
+          'status', 'created_by_name', 'created_by_role', 'created_at'
+        ]) &&
+        data.keys().hasOnly([
+          'card_number', 'visit_id', 'from_department', 'to_department',
+          'category', 'question', 'ai_guidance', 'image_data_url', 'status',
+          'created_by_name', 'created_by_role', 'replies', 'created_at', 'updated_at'
+        ]) &&
+        data.get('card_number', '') is string && data.get('card_number', '').size() <= 20 &&
+        data.get('visit_id', '') is string && data.get('visit_id', '').size() <= 128 &&
+        data.from_department is string && data.from_department.size() > 0 && data.from_department.size() <= 120 &&
+        data.to_department is string && data.to_department.size() > 0 && data.to_department.size() <= 120 &&
+        data.category in ['clinical', 'lab', 'pharmacy', 'referral', 'injection', 'general'] &&
+        data.question is string && data.question.size() > 0 && data.question.size() <= 2000 &&
+        data.get('ai_guidance', '') is string && data.get('ai_guidance', '').size() <= 4000 &&
+        data.get('image_data_url', '') is string && data.get('image_data_url', '').size() <= 600000 &&
+        data.status in ['open', 'answered', 'resolved'] &&
+        data.created_by_name is string && data.created_by_name.size() > 0 && data.created_by_name.size() <= 200 &&
+        data.created_by_role in ['Administrator', 'CardRoom', 'Doctor', 'Lab', 'Pharmacy', 'Injection'] &&
+        (!('replies' in data) || (data.replies is list && data.replies.size() <= 30 && (data.replies.size() == 0 || data.replies[0] is map))) &&
+        data.created_at is string && data.created_at.size() <= 64 &&
+        data.get('updated_at', '') is string && data.get('updated_at', '').size() <= 64;
+    }
+
     // ===============================================================
     // Police ID System Collection Rules (Connected in background)
     // ===============================================================
@@ -589,6 +637,27 @@ service cloud.firestore {
         incoming().date_key == existing().date_key &&
         incoming().diff(existing()).affectedKeys().hasOnly(['clock_out_at', 'duration_minutes', 'status']);
       allow delete: if isAdmin() && isValidId(attId);
+    }
+
+    match /clinic_notifications/{notifId} {
+      allow get: if isSignedIn() && isValidId(notifId) && isClinicStaff();
+      allow list: if isSignedIn() && isClinicStaff();
+      allow create: if isSignedIn() && isValidId(notifId) && isValidClinicNotification(incoming()) && isClinicStaff();
+      allow update: if isSignedIn() && isValidId(notifId) && isClinicStaff() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['read_by']) &&
+        incoming().read_by is list && incoming().read_by.size() <= 200;
+      allow delete: if isAdmin() && isValidId(notifId);
+    }
+
+    match /clinic_consultations/{consultId} {
+      allow get: if isSignedIn() && isValidId(consultId) && isClinicStaff();
+      allow list: if isSignedIn() && isClinicStaff();
+      allow create: if isSignedIn() && isValidId(consultId) && isValidClinicConsultation(incoming()) && isClinicStaff();
+      allow update: if isSignedIn() && isValidId(consultId) && isValidClinicConsultation(incoming()) && isClinicStaff() &&
+        incoming().created_by_name == existing().created_by_name &&
+        incoming().created_at == existing().created_at &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['replies', 'status', 'updated_at']);
+      allow delete: if isAdmin() && isValidId(consultId);
     }
   }
 }

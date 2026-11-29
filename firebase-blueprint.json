@@ -286,6 +286,49 @@
         "active": { "type": "boolean" }
       },
       "required": ["full_name_am", "department", "role", "is_on_duty_now"]
+    },
+    "ClinicNotification": {
+      "title": "Clinic Notification",
+      "description": "Real-time inter-department and report notification alerts",
+      "type": "object",
+      "properties": {
+        "title_am": { "type": "string", "maxLength": 200 },
+        "title_en": { "type": "string", "maxLength": 200 },
+        "message_am": { "type": "string", "maxLength": 1000 },
+        "message_en": { "type": "string", "maxLength": 1000 },
+        "type": { "type": "string", "enum": ["dispatch", "lab", "injection", "pharmacy", "report", "alert", "consult"] },
+        "target_role": { "type": "string", "maxLength": 40 },
+        "from_department": { "type": "string", "maxLength": 120 },
+        "to_department": { "type": "string", "maxLength": 120 },
+        "card_number": { "type": "string", "maxLength": 20 },
+        "visit_id": { "type": "string", "maxLength": 128 },
+        "created_by": { "type": "string", "maxLength": 200 },
+        "read_by": { "type": "array" },
+        "created_at": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["title_am", "message_am", "type", "created_by", "created_at"]
+    },
+    "ClinicConsultation": {
+      "title": "Clinic Consultation",
+      "description": "Inter-department clinical, laboratory, pharmacy, and referral consultation threads",
+      "type": "object",
+      "properties": {
+        "card_number": { "type": "string", "maxLength": 20 },
+        "visit_id": { "type": "string", "maxLength": 128 },
+        "from_department": { "type": "string", "maxLength": 120 },
+        "to_department": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "enum": ["clinical", "lab", "pharmacy", "referral", "injection", "general"] },
+        "question": { "type": "string", "maxLength": 2000 },
+        "ai_guidance": { "type": "string", "maxLength": 4000 },
+        "image_data_url": { "type": "string", "maxLength": 600000 },
+        "status": { "type": "string", "enum": ["open", "answered", "resolved"] },
+        "created_by_name": { "type": "string", "maxLength": 200 },
+        "created_by_role": { "type": "string", "enum": ["Administrator", "CardRoom", "Doctor", "Lab", "Pharmacy", "Injection"] },
+        "replies": { "type": "array" },
+        "created_at": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "updated_at": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["from_department", "to_department", "category", "question", "status", "created_by_name", "created_by_role", "created_at"]
     }
   },
   "firestore": {
@@ -303,6 +346,8 @@
     "/clinic_duty_roster/{dutyId}": { "schema": "ClinicDutyRoster", "description": "Admin-assigned duty schedules" },
     "/clinic_attendance/{attId}": { "schema": "ClinicAttendance", "description": "Staff regular and duty attendance logs" },
     "/clinic_users/{userId}": { "schema": "ClinicUser", "description": "Clinic system user credentials and roles" },
-    "/clinic_counters/{counterId}": { "schema": "ClinicCounter", "description": "Atomic sequential card number counter" }
+    "/clinic_counters/{counterId}": { "schema": "ClinicCounter", "description": "Atomic sequential card number counter" },
+    "/clinic_notifications/{notifId}": { "schema": "ClinicNotification", "description": "Real-time inter-department and report notifications" },
+    "/clinic_consultations/{consultId}": { "schema": "ClinicConsultation", "description": "Inter-department clinical, lab, pharmacy, and referral consultation threads" }
   }
 }

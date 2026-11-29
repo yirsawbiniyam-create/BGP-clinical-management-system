@@ -1,17 +1,28 @@
 import React, { useMemo, useState } from 'react';
-import { FlaskConical, CheckCircle2, Clock, Send, UserCheck, Users } from 'lucide-react';
+import { FlaskConical, CheckCircle2, Clock, Send, Sparkles, UserCheck, Users } from 'lucide-react';
 import { doc, updateDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { ClinicVisit, LabOrderItem, LangMode, todayDateKey } from '../types';
-import { handleFirestoreError, OperationType, syncQueueDisplay } from '../firestoreService';
+import {
+  handleFirestoreError,
+  OperationType,
+  sendClinicNotification,
+  syncQueueDisplay
+} from '../firestoreService';
 
 interface LabViewProps {
   visits: ClinicVisit[];
   currentUserName: string;
   lang: LangMode;
+  onOpenAssistant?: (opts: {
+    department: 'doctor' | 'lab' | 'pharmacy' | 'injection' | 'card_room' | 'general';
+    contextSummary?: string;
+    cardNumber?: string;
+    visitId?: string;
+  }) => void;
 }
 
-export function LabView({ visits, currentUserName, lang }: LabViewProps) {
+export function LabView({ visits, currentUserName, lang, onOpenAssistant }: LabViewProps) {
   const t = (am: string, en: string) => (lang === 'am' ? am : en);
   const today = todayDateKey();
 
@@ -122,6 +133,19 @@ export function LabView({ visits, currentUserName, lang }: LabViewProps) {
         date_key: v.date_key,
         updated_at: nowIso
       });
+      await sendClinicNotification({
+        title_am: `የላቦራቶሪ ውጤት ተጠናቅቆ ተመልሷል (#${v.card_number})`,
+        title_en: `Lab Results Ready (#${v.card_number})`,
+        message_am: `${v.patient_name_am} የላብራቶሪ ምርመራ ውጤት በ ${currentUserName} ተሞልቶ ወደ ${v.assigned_doctor_name} ተመልሷል።`,
+        message_en: `Lab results for ${v.patient_name_en || v.patient_name_am} returned to ${v.assigned_doctor_name}.`,
+        type: 'lab',
+        target_role: 'Doctor',
+        from_department: 'Laboratory',
+        to_department: 'Doctor Room',
+        card_number: v.card_number,
+        visit_id: v.id,
+        created_by: currentUserName
+      });
       setSelectedVisitId(null);
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `clinic_visits/${v.id}`);
@@ -146,13 +170,49 @@ export function LabView({ visits, currentUserName, lang }: LabViewProps) {
             )}
           </p>
         </div>
-        <div className="flex items-center gap-3 text-xs font-bold font-mono">
-          <span className="px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800">
+        <div className="flex flex-wrap items-center gap-2.5 text-xs font-bold">
+          <span className="px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 font-mono">
             {t('ወረፋ', 'Waiting')}: {waitingInLab.length}
           </span>
-          <span className="px-3 py-1.5 rounded-xl bg-purple-50 border border-purple-200 text-purple-900">
+          <span className="px-3 py-1.5 rounded-xl bg-purple-50 border border-purple-200 text-purple-900 font-mono">
             {t('በምርመራ ላይ', 'In Testing')}: {inProgressLab.length}
           </span>
+          {onOpenAssistant && (
+            <button
+              type="button"
+              onClick={() => {
+                const testsSummary = activeVisit
+                  ? (activeVisit.lab_orders || [])
+                      .map((o) => {
+                        const draftVal = (resultDrafts[activeVisit.id] || {})[o.id] || o.result || '';
+                        return `${o.test_name}${draftVal ? `: ${draftVal}` : ''}`;
+                      })
+                      .join('; ')
+                  : '';
+                const summary = activeVisit
+                  ? [
+                      activeVisit.chief_complaint ? `Complaint: ${activeVisit.chief_complaint}` : '',
+                      testsSummary ? `Ordered lab tests/draft results: ${testsSummary}` : '',
+                      (labNoteDrafts[activeVisit.id] || activeVisit.lab_notes)
+                        ? `Lab notes: ${labNoteDrafts[activeVisit.id] || activeVisit.lab_notes}`
+                        : ''
+                    ]
+                      .filter(Boolean)
+                      .join('\n')
+                  : undefined;
+                onOpenAssistant({
+                  department: 'lab',
+                  contextSummary: summary,
+                  cardNumber: activeVisit?.card_number,
+                  visitId: activeVisit?.id
+                });
+              }}
+              className="px-3.5 py-2 rounded-xl bg-purple-700 hover:bg-purple-800 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+            >
+              <Sparkles size={14} className="text-amber-300" />
+              {t('የላብራቶሪ አጋዥ እና ምክክር', 'Lab Helper & Consult')}
+            </button>
+          )}
         </div>
       </div>
 

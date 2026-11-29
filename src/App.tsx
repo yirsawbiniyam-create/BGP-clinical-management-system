@@ -5900,14 +5900,14 @@ function VerificationView({
     >
       {/* Top Police Logo */}
       <div
-        className="w-20 h-20 rounded-2xl border-2 border-[#C89B2B] shadow-xl flex items-center justify-center overflow-hidden mb-5"
+        className="w-20 h-20 rounded-full border-2 border-[#C89B2B] shadow-xl flex items-center justify-center overflow-hidden mb-5"
         style={{ background: ID_CARD_BACKGROUND }}
       >
         {matchedLogo ? (
           <img
             src={matchedLogo}
             alt="BGR Police Logo"
-            className="w-full h-full object-contain p-1.5 pointer-events-none"
+            className="w-full h-full object-cover rounded-full p-1 pointer-events-none"
             draggable={false}
           />
         ) : (

@@ -9,7 +9,8 @@ import {
   CheckCircle2,
   UserCheck,
   CalendarClock,
-  ShieldAlert
+  ShieldAlert,
+  Sparkles
 } from 'lucide-react';
 import { addDoc, collection, doc, updateDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
@@ -25,6 +26,7 @@ import {
   dispenseInventoryStock,
   handleFirestoreError,
   OperationType,
+  sendClinicNotification,
   syncQueueDisplay
 } from '../firestoreService';
 
@@ -33,13 +35,20 @@ interface PharmacyInventoryViewProps {
   inventory: ClinicInventoryItem[];
   currentUserName: string;
   lang: LangMode;
+  onOpenAssistant?: (opts: {
+    department: 'doctor' | 'lab' | 'pharmacy' | 'injection' | 'card_room' | 'general';
+    contextSummary?: string;
+    cardNumber?: string;
+    visitId?: string;
+  }) => void;
 }
 
 export function PharmacyInventoryView({
   visits,
   inventory,
   currentUserName,
-  lang
+  lang,
+  onOpenAssistant
 }: PharmacyInventoryViewProps) {
   const t = (am: string, en: string) => (lang === 'am' ? am : en);
   const today = todayDateKey();
@@ -192,6 +201,19 @@ export function PharmacyInventoryView({
                 `Dispensed ✓ — Alert: "${rx.item_name}" is now completely OUT OF STOCK (0)!`
               )
             });
+            await sendClinicNotification({
+              title_am: `መድሀኒት አልቋል: ${rx.item_name}`,
+              title_en: `Out of Stock Alert: ${rx.item_name}`,
+              message_am: `"${rx.item_name}" ከፋርማሲ ስቶር ሙሉ በሙሉ አልቋል (0 ቀሪ)።`,
+              message_en: `"${rx.item_name}" stock reached 0 after dispensing.`,
+              type: 'alert',
+              target_role: 'Administrator',
+              from_department: 'Pharmacy',
+              to_department: 'Admin & Doctor',
+              card_number: v.card_number,
+              visit_id: v.id,
+              created_by: currentUserName
+            });
           } else {
             setAlertMsg({
               type: 'ok',
@@ -282,6 +304,19 @@ export function PharmacyInventoryView({
         assigned_doctor_name: v.assigned_doctor_name,
         date_key: v.date_key,
         updated_at: nowIso
+      });
+      await sendClinicNotification({
+        title_am: `ፋርማሲ አገልግሎት ተጠናቋል (#${v.card_number})`,
+        title_en: `Pharmacy Dispensing Completed (#${v.card_number})`,
+        message_am: `${v.patient_name_am} መድሀኒቱን ወስዶ ህክምናውን አጠናቋል።`,
+        message_en: `${v.patient_name_en || v.patient_name_am} completed pharmacy dispensing.`,
+        type: 'pharmacy',
+        target_role: 'CardRoom',
+        from_department: 'Pharmacy',
+        to_department: 'Completed',
+        card_number: v.card_number,
+        visit_id: v.id,
+        created_by: currentUserName
       });
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `clinic_visits/${v.id}`);
@@ -386,25 +421,63 @@ export function PharmacyInventoryView({
           </p>
         </div>
 
-        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl self-start">
-          <button
-            type="button"
-            onClick={() => setTab('dispense')}
-            className={`px-4 py-2 rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap ${
-              tab === 'dispense' ? 'bg-[#0B1B3A] text-white' : 'text-slate-700'
-            }`}
-          >
-            {t('የፋርማሲ ማደያ', 'Dispensing')} ({pharmacyQueue.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('store')}
-            className={`px-4 py-2 rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap ${
-              tab === 'store' ? 'bg-[#0B1B3A] text-white' : 'text-slate-700'
-            }`}
-          >
-            {t('ስቶር / መድሀኒት መመዝገቢያ', 'Store Inventory')} ({inventory.length})
-          </button>
+        <div className="flex flex-wrap items-center gap-2 self-start">
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
+            <button
+              type="button"
+              onClick={() => setTab('dispense')}
+              className={`px-4 py-2 rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap ${
+                tab === 'dispense' ? 'bg-[#0B1B3A] text-white' : 'text-slate-700'
+              }`}
+            >
+              {t('የፋርማሲ ማደያ', 'Dispensing')} ({pharmacyQueue.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('store')}
+              className={`px-4 py-2 rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap ${
+                tab === 'store' ? 'bg-[#0B1B3A] text-white' : 'text-slate-700'
+              }`}
+            >
+              {t('ስቶር / መድሀኒት መመዝገቢያ', 'Store Inventory')} ({inventory.length})
+            </button>
+          </div>
+          {onOpenAssistant && (
+            <button
+              type="button"
+              onClick={() => {
+                const outNames = outOfStockItems
+                  .slice(0, 8)
+                  .map((i) => i.name_en || i.name_am)
+                  .join(', ');
+                const pendingRx = pharmacyQueue
+                  .slice(0, 3)
+                  .flatMap((v) =>
+                    (v.prescriptions || []).map((rx) => `${rx.item_name} (${rx.dosage})`)
+                  )
+                  .slice(0, 10)
+                  .join('; ');
+                const summary = [
+                  pendingRx ? `Current prescriptions in queue: ${pendingRx}` : '',
+                  outNames ? `Out of stock medicines: ${outNames}` : '',
+                  expiredItems.length > 0 ? `Expired stock count: ${expiredItems.length}` : '',
+                  expiringSoonItems.length > 0
+                    ? `Expiring <=30d count: ${expiringSoonItems.length}`
+                    : ''
+                ]
+                  .filter(Boolean)
+                  .join('\n');
+                onOpenAssistant({
+                  department: 'pharmacy',
+                  contextSummary: summary || undefined
+                });
+              }}
+              className="px-3.5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <Sparkles size={14} className="text-amber-300" />
+              {t('የፋርማሲ አጋዥ እና ምክክር', 'Pharmacy Helper & Consult')}
+            </button>
+          )}
         </div>
       </div>
 

@@ -3,8 +3,10 @@ import {
   CheckCircle2,
   Image as ImageIcon,
   KeyRound,
+  Lock,
   Plus,
   Shield,
+  ShieldCheck,
   Upload,
   UserPlus,
   Users
@@ -256,12 +258,12 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
                 className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between gap-3"
               >
                 <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-12 h-12 rounded-xl bg-white border border-slate-200 flex items-center justify-center overflow-hidden shrink-0">
+                  <div className="w-12 h-12 rounded-full bg-white border-2 border-[#C89B2B] flex items-center justify-center overflow-hidden shrink-0">
                     {assets[key] ? (
                       <img
                         src={assets[key]}
                         alt={label}
-                        className="w-10 h-10 object-contain"
+                        className="w-full h-full object-cover rounded-full"
                       />
                     ) : (
                       <Shield size={18} className="text-slate-300" />
@@ -413,6 +415,80 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
                 </div>
               </div>
             ))}
+          </div>
+        </div>
+      </div>
+
+      {/* System Security & Anti-Indexing Status */}
+      <div className="bg-white border border-emerald-200 rounded-2xl p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-[#0B1B3A]">
+            <ShieldCheck size={20} className="text-emerald-700" />
+            <div>
+              <h3 className="text-sm font-extrabold">
+                {t(
+                  'የሲስተም ደህንነት እና የጎግል መከላከያ ሁኔታ (Internal Security Shield)',
+                  'System Security & Anti-Indexing Protection Status'
+                )}
+              </h3>
+              <p className="text-[11px] text-slate-600">
+                {t(
+                  'ይህ ሲስተም የቤኒሻንጉል ጉሙዝ ፖሊስ ጤና መምሪያ የውስጥ ሲስተም ስለሆነ በጎግል እና በውጭ ሰዎች እንዳይገኝ ተጠብቋል።',
+                  'This internal health department system is hardened against unauthorized access and blocked from search engine indexing.'
+                )}
+              </p>
+            </div>
+          </div>
+          <span className="px-3 py-1 rounded-lg bg-emerald-100 text-emerald-900 text-[11px] font-black inline-flex items-center gap-1.5">
+            <Lock size={13} />
+            {t('ጥበቃ ንቁ ነው', 'All Guards Active')}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+            <div className="font-black text-[#0B1B3A]">
+              {t('1. ጎግል እና ቦት መከላከያ (No-Index)', '1. Search Engine Block')}
+            </div>
+            <p className="text-[11px] text-slate-600">
+              {t(
+                'Google, Bing, AI bots እና Link crawlers በ robots.txt, noindex meta, X-Robots-Tag እና Server 403 block ተከልክለዋል።',
+                'Google, Bing, AI crawlers, and scrapers are blocked via robots.txt, noindex headers, and server crawler rules.'
+              )}
+            </p>
+          </div>
+          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+            <div className="font-black text-[#0B1B3A]">
+              {t('2. የመግቢያ እና ሴሽን ጥበቃ', '2. Login & Session Lock')}
+            </div>
+            <p className="text-[11px] text-slate-600">
+              {t(
+                'የይለፍ ቃል በ PBKDF2-SHA-256 ተመስጥሯል፤ 5 ጊዜ ስህተት ካለ 60 ሰከንድ ይቆልፋል፤ 20 ደቂቃ እንቅስቃሴ ከሌለ በራሱ ይወጣል።',
+                'PBKDF2-SHA-256 password hashing, 5-attempt brute-force lockout, and 20-minute idle auto-logout.'
+              )}
+            </p>
+          </div>
+          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+            <div className="font-black text-[#0B1B3A]">
+              {t('3. የአገልጋይ እና API ጥበቃ', '3. Server & AI Gateway')}
+            </div>
+            <p className="text-[11px] text-slate-600">
+              {t(
+                'ሚስጥራዊ ቁልፎች በአገልጋይ ብቻ ይቀመጣሉ፤ የAI አጋዥ የተረጋገጠ ክፍለ-ጊዜ እና የጥያቄ ገደብ (Rate limit) ይጠቀማል።',
+                'API keys remain strictly server-side; AI assistant verifies authenticated user sessions and rate limits requests.'
+              )}
+            </p>
+          </div>
+          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+            <div className="font-black text-[#0B1B3A]">
+              {t('4. የውሂብ ጎታ እና የወረራ መከላከያ', '4. Database & Probe Shield')}
+            </div>
+            <p className="text-[11px] text-slate-600">
+              {t(
+                'Firestore Rules በየሚናው ተገድቧል፤ የተለመዱ የሃከር መፈተሻ መንገዶች (.env, .git, wp-admin) በሰርቨር ይዘጋሉ።',
+                'Role-enforced Firestore rules, sanitized image/text validation, and automated exploit probe path blocking.'
+              )}
+            </p>
           </div>
         </div>
       </div>

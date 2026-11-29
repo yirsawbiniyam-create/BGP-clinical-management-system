@@ -8,7 +8,9 @@ import {
   CheckCircle2,
   UserCheck,
   Loader2,
-  Plus
+  Plus,
+  Edit3,
+  Sparkles
 } from 'lucide-react';
 import {
   ClinicAssets,
@@ -23,10 +25,12 @@ import {
 import {
   createClinicVisitAndQueue,
   findRegisteredPatientByCardNumber,
-  findRegisteredPatientByPoliceId
+  findRegisteredPatientByPoliceId,
+  sendClinicNotification
 } from '../firestoreService';
 import { QRScannerModal } from './QRScannerModal';
 import { MedicalCardPrintPanel } from './MedicalCardPrint';
+import { PatientCardEditModal } from './PatientCardEditModal';
 
 interface CardRoomViewProps {
   patients: ClinicPatient[];
@@ -34,9 +38,16 @@ interface CardRoomViewProps {
   staffList: ClinicStaff[];
   assets: ClinicAssets;
   lang: LangMode;
+  currentUserName?: string;
   preselectedPatient?: ClinicPatient | null;
   onGoRegister: () => void;
   onViewHistory: (cardNumber: string) => void;
+  onOpenAssistant?: (opts: {
+    department: 'doctor' | 'lab' | 'pharmacy' | 'injection' | 'card_room' | 'general';
+    contextSummary?: string;
+    cardNumber?: string;
+    visitId?: string;
+  }) => void;
 }
 
 export function CardRoomView({
@@ -45,9 +56,11 @@ export function CardRoomView({
   staffList,
   assets,
   lang,
+  currentUserName = 'Card Room',
   preselectedPatient,
   onGoRegister,
-  onViewHistory
+  onViewHistory,
+  onOpenAssistant
 }: CardRoomViewProps) {
   const t = (am: string, en: string) => (lang === 'am' ? am : en);
 
@@ -61,6 +74,7 @@ export function CardRoomView({
   const [sending, setSending] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [showCardModal, setShowCardModal] = useState(false);
+  const [editCardOpen, setEditCardOpen] = useState(false);
 
   useEffect(() => {
     if (preselectedPatient) {
@@ -193,6 +207,19 @@ export function CardRoomView({
         updated_at: nowIso
       });
 
+      await sendClinicNotification({
+        title_am: `አዲስ ታካሚ ከካርድ ክፍል ተልኳል (#${selectedPatient.card_number})`,
+        title_en: `New Patient Dispatched from Card Room (#${selectedPatient.card_number})`,
+        message_am: `${personNameAm} (ወረፋ #${nextQueue}) ወደ ${targetStage === 'injection' ? 'መርፌ ክፍል' : 'ሀኪም ክፍል'} ተልኳል።`,
+        message_en: `${personNameEn} (Queue #${nextQueue}) routed to ${targetStage}.`,
+        type: 'dispatch',
+        target_role: targetStage === 'injection' ? 'Injection' : 'Doctor',
+        from_department: 'Card Room',
+        to_department: targetStage === 'injection' ? 'Injection Room' : 'Doctor Room',
+        card_number: selectedPatient.card_number,
+        created_by: currentUserName
+      });
+
       setChiefComplaint('');
       setFeedback(
         t(
@@ -222,14 +249,32 @@ export function CardRoomView({
               )}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onGoRegister}
-            className="px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-          >
-            <Plus size={15} />
-            {t('አዲስ ታካሚ መዝግብ', 'Register New Patient')}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenAssistant && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenAssistant({
+                    department: 'card_room',
+                    contextSummary: chiefComplaint ? `Triage note: ${chiefComplaint}` : undefined,
+                    cardNumber: selectedPatient?.card_number
+                  })
+                }
+                className="px-3.5 py-2.5 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <Sparkles size={14} className="text-amber-300" />
+                {t('አጋዥ እና ምክክር', 'Helper & Consult')}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onGoRegister}
+              className="px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <Plus size={15} />
+              {t('አዲስ ታካሚ መዝግብ', 'Register New Patient')}
+            </button>
+          </div>
         </div>
 
         <div className="flex flex-col sm:flex-row gap-2.5">
@@ -313,6 +358,14 @@ export function CardRoomView({
               </div>
             </div>
             <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setEditCardOpen(true)}
+                className="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-[#0B1B3A] text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Edit3 size={14} />
+                {t('ካርድ አስተካክል / ቤተሰብ ጨምር', 'Edit Card / Add Family')}
+              </button>
               <button
                 type="button"
                 onClick={() => setShowCardModal(true)}
@@ -500,6 +553,26 @@ export function CardRoomView({
             <MedicalCardPrintPanel patient={selectedPatient} assets={assets} lang={lang} />
           </div>
         </div>
+      )}
+
+      {selectedPatient && editCardOpen && (
+        <PatientCardEditModal
+          open={editCardOpen}
+          patient={selectedPatient}
+          currentUserName={currentUserName}
+          lang={lang}
+          onClose={() => setEditCardOpen(false)}
+          onSaved={(updated) => {
+            setSelectedPatient(updated);
+            setEditCardOpen(false);
+            setFeedback(
+              t(
+                `ካርድ ቁጥር ${updated.card_number} እና የቤተሰብ መረጃ ተዘምኗል።`,
+                `Medical Card #${updated.card_number} updated successfully.`
+              )
+            );
+          }}
+        />
       )}
 
       <QRScannerModal
