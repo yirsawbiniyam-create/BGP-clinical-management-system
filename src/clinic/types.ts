@@ -302,6 +302,28 @@ export const sanitizeText = (val: unknown, maxLen = 200): string => {
 export const todayDateKey = (): string => new Date().toISOString().split('T')[0];
 export const currentMonthKey = (): string => new Date().toISOString().slice(0, 7);
 
+export type ExpiryStatus = 'none' | 'valid' | 'expiring_soon' | 'expired';
+
+export const getInventoryExpiryStatus = (
+  expiryDate?: string
+): { status: ExpiryStatus; daysRemaining: number | null } => {
+  const clean = (expiryDate || '').trim();
+  if (!clean || !/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
+    return { status: 'none', daysRemaining: null };
+  }
+  const [y, m, d] = clean.split('-').map(Number);
+  const expLocal = new Date(y, m - 1, d);
+  if (Number.isNaN(expLocal.getTime())) {
+    return { status: 'none', daysRemaining: null };
+  }
+  const now = new Date();
+  const todayLocal = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const daysRemaining = Math.round((expLocal.getTime() - todayLocal.getTime()) / 86400000);
+  if (daysRemaining < 0) return { status: 'expired', daysRemaining };
+  if (daysRemaining <= 30) return { status: 'expiring_soon', daysRemaining };
+  return { status: 'valid', daysRemaining };
+};
+
 export const hashPassword = async (password: string): Promise<string> => {
   const enc = new TextEncoder();
   const salt = crypto.getRandomValues(new Uint8Array(16));

@@ -23,6 +23,7 @@ import {
   LangMode,
   PrescriptionItem,
   VisitStage,
+  getInventoryExpiryStatus,
   todayDateKey
 } from '../types';
 import { handleFirestoreError, OperationType, syncQueueDisplay } from '../firestoreService';
@@ -631,15 +632,40 @@ export function DoctorView({
                         `Out of Stock: "${exactInvMatch.name_en}" has 0 remaining in store.`
                       )}
                     </div>
-                  ) : (
-                    <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold flex items-center gap-2">
-                      <CheckCircle2 size={15} />
-                      {t(
-                        `በስቶር ውስጥ ይገኛል (${exactInvMatch.quantity} ${exactInvMatch.unit})`,
-                        `Available in store (${exactInvMatch.quantity} ${exactInvMatch.unit})`
-                      )}
-                    </div>
-                  )}
+                  ) : (() => {
+                    const exp = getInventoryExpiryStatus(exactInvMatch.expiry_date);
+                    if (exp.status === 'expired') {
+                      return (
+                        <div className="p-2.5 rounded-lg bg-red-50 border border-red-300 text-red-900 text-xs font-bold flex items-center gap-2">
+                          <AlertTriangle size={15} className="text-red-600 shrink-0" />
+                          {t(
+                            `ማሳሰቢያ፡ "${exactInvMatch.name_am}" የመጠቀሚያ ጊዜው (${exactInvMatch.expiry_date}) አልፏል!`,
+                            `EXPIRED: "${exactInvMatch.name_en}" expired on ${exactInvMatch.expiry_date} (blocked in Pharmacy).`
+                          )}
+                        </div>
+                      );
+                    }
+                    if (exp.status === 'expiring_soon') {
+                      return (
+                        <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs font-bold flex items-center gap-2">
+                          <AlertTriangle size={15} className="text-red-600 shrink-0" />
+                          {t(
+                            `ቀሪ ${exactInvMatch.quantity} ${exactInvMatch.unit} — በ${exp.daysRemaining} ቀን ውስጥ ያበቃል (${exactInvMatch.expiry_date})`,
+                            `In store (${exactInvMatch.quantity} ${exactInvMatch.unit}) — Expires in ${exp.daysRemaining}d (${exactInvMatch.expiry_date})`
+                          )}
+                        </div>
+                      );
+                    }
+                    return (
+                      <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold flex items-center gap-2">
+                        <CheckCircle2 size={15} />
+                        {t(
+                          `በስቶር ውስጥ ይገኛል (${exactInvMatch.quantity} ${exactInvMatch.unit})`,
+                          `Available in store (${exactInvMatch.quantity} ${exactInvMatch.unit})`
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
 

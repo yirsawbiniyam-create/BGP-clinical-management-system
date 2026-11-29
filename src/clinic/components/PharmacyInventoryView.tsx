@@ -7,11 +7,20 @@ import {
   XCircle,
   AlertTriangle,
   CheckCircle2,
-  UserCheck
+  UserCheck,
+  CalendarClock,
+  ShieldAlert
 } from 'lucide-react';
 import { addDoc, collection, doc, updateDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
-import { ClinicInventoryItem, ClinicVisit, LangMode, PrescriptionItem, todayDateKey } from '../types';
+import {
+  ClinicInventoryItem,
+  ClinicVisit,
+  LangMode,
+  PrescriptionItem,
+  getInventoryExpiryStatus,
+  todayDateKey
+} from '../types';
 import {
   dispenseInventoryStock,
   handleFirestoreError,
@@ -36,8 +45,17 @@ export function PharmacyInventoryView({
   const today = todayDateKey();
 
   const [tab, setTab] = useState<'dispense' | 'store'>('dispense');
+  const [storeFilter, setStoreFilter] = useState<'all' | 'expiring' | 'low'>('all');
   const [alertMsg, setAlertMsg] = useState<{ type: 'ok' | 'warn'; text: string } | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+
+  // Near-expiry confirmation modal state
+  const [expiryConfirmTarget, setExpiryConfirmTarget] = useState<{
+    visit: ClinicVisit;
+    rx: PrescriptionItem;
+    item: ClinicInventoryItem;
+    daysRemaining: number;
+  } | null>(null);
 
   // Store Item Form
   const [nameAm, setNameAm] = useState('');
@@ -58,11 +76,42 @@ export function PharmacyInventoryView({
     [visits, today]
   );
 
-  const outOfStockItems = useMemo(() => inventory.filter((i) => Number(i.quantity) <= 0), [inventory]);
-  const lowStockItems = useMemo(
-    () => inventory.filter((i) => Number(i.quantity) > 0 && Number(i.quantity) <= Number(i.min_threshold || 5)),
+  const outOfStockItems = useMemo(
+    () => inventory.filter((i) => Number(i.quantity) <= 0),
     [inventory]
   );
+  const lowStockItems = useMemo(
+    () =>
+      inventory.filter(
+        (i) => Number(i.quantity) > 0 && Number(i.quantity) <= Number(i.min_threshold || 5)
+      ),
+    [inventory]
+  );
+
+  const expiredItems = useMemo(
+    () =>
+      inventory.filter((i) => getInventoryExpiryStatus(i.expiry_date).status === 'expired'),
+    [inventory]
+  );
+
+  const expiringSoonItems = useMemo(
+    () =>
+      inventory.filter((i) => getInventoryExpiryStatus(i.expiry_date).status === 'expiring_soon'),
+    [inventory]
+  );
+
+  const filteredInventory = useMemo(() => {
+    if (storeFilter === 'expiring') {
+      return inventory.filter((i) => {
+        const st = getInventoryExpiryStatus(i.expiry_date).status;
+        return st === 'expired' || st === 'expiring_soon';
+      });
+    }
+    if (storeFilter === 'low') {
+      return inventory.filter((i) => Number(i.quantity) <= Number(i.min_threshold || 5));
+    }
+    return inventory;
+  }, [inventory, storeFilter]);
 
   const handleAcceptPharmacy = async (v: ClinicVisit) => {
     const nowIso = new Date().toISOString();
@@ -87,7 +136,7 @@ export function PharmacyInventoryView({
     }
   };
 
-  const handleDispenseItem = async (
+  const executeDispenseItem = async (
     v: ClinicVisit,
     rx: PrescriptionItem,
     action: 'given' | 'out_of_stock'
@@ -110,8 +159,22 @@ export function PharmacyInventoryView({
           setBusyKey(null);
           return;
         }
-        const res = await dispenseInventoryStock(rx.inventory_item_id, Math.max(1, Number(rx.quantity || 1)));
+        const res = await dispenseInventoryStock(
+          rx.inventory_item_id,
+          Math.max(1, Number(rx.quantity || 1))
+        );
         if (!res.success) {
+          if (res.reason === 'expired') {
+            setAlertMsg({
+              type: 'warn',
+              text: t(
+                `ተከልክሏል! "${rx.item_name}" የአገልግሎት ጊዜው ስላለፈ ለታካሚ መስጠት አይቻልም።`,
+                `Blocked: "${rx.item_name}" has EXPIRED and cannot be dispensed.`
+              )
+            });
+            setBusyKey(null);
+            return;
+          }
           finalStatus = res.reason === 'not_registered' ? 'not_registered' : 'out_of_stock';
           setAlertMsg({
             type: 'warn',
@@ -159,6 +222,36 @@ export function PharmacyInventoryView({
     } finally {
       setBusyKey(null);
     }
+  };
+
+  const handleDispenseClick = (
+    v: ClinicVisit,
+    rx: PrescriptionItem,
+    invMatch: ClinicInventoryItem | null
+  ) => {
+    if (invMatch) {
+      const exp = getInventoryExpiryStatus(invMatch.expiry_date);
+      if (exp.status === 'expired') {
+        setAlertMsg({
+          type: 'warn',
+          text: t(
+            `ተከልክሏል! "${invMatch.name_am}" የአገልግሎት ጊዜው (${invMatch.expiry_date}) አልፏል።`,
+            `Blocked: "${invMatch.name_en}" expired on ${invMatch.expiry_date} and cannot be dispensed.`
+          )
+        });
+        return;
+      }
+      if (exp.status === 'expiring_soon' && exp.daysRemaining !== null) {
+        setExpiryConfirmTarget({
+          visit: v,
+          rx,
+          item: invMatch,
+          daysRemaining: exp.daysRemaining
+        });
+        return;
+      }
+    }
+    executeDispenseItem(v, rx, 'given');
   };
 
   const handleCompletePharmacy = async (v: ClinicVisit) => {
@@ -241,6 +334,41 @@ export function PharmacyInventoryView({
     }
   };
 
+  const handleUpdateExpiryDate = async (item: ClinicInventoryItem, newDate: string) => {
+    try {
+      await updateDoc(doc(db, 'clinic_inventory', item.id), {
+        expiry_date: newDate,
+        updated_at: new Date().toISOString()
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `clinic_inventory/${item.id}`);
+    }
+  };
+
+  const renderExpiryLabel = (expiryDateStr?: string) => {
+    const exp = getInventoryExpiryStatus(expiryDateStr);
+    if (exp.status === 'expired' && exp.daysRemaining !== null) {
+      return (
+        <span className="text-red-700 font-black">
+          {t(
+            `ጊዜው አልፏል (${Math.abs(exp.daysRemaining)} ቀን በፊት)`,
+            `EXPIRED (${Math.abs(exp.daysRemaining)}d ago)`
+          )}
+        </span>
+      );
+    }
+    if (exp.status === 'expiring_soon' && exp.daysRemaining !== null) {
+      return (
+        <span className="text-red-700 font-black">
+          {exp.daysRemaining === 0
+            ? t('ዛሬ ያበቃል!', 'Expires TODAY!')
+            : t(`በ${exp.daysRemaining} ቀን ውስጥ ያበቃል`, `Expires in ${exp.daysRemaining}d`)}
+        </span>
+      );
+    }
+    return null;
+  };
+
   return (
     <div className="space-y-6">
       {/* Header & Tabs */}
@@ -252,8 +380,8 @@ export function PharmacyInventoryView({
           </h2>
           <p className="text-xs text-slate-600">
             {t(
-              'መድሀኒቶች ሲሰጡ በራሱ ከስቶር ይቀንሳል፤ ሲያልቅም ማለቁን ወዲያው ያሳውቃል።',
-              'Dispensing automatically deducts registered stock and alerts immediately when items run out.'
+              'መድሀኒቶች ሲሰጡ በራሱ ከስቶር ይቀንሳል፤ የመጠቀሚያ ጊዜያቸው በ30 ቀን ውስጥ የሆኑትን በቀይ ያሳያል።',
+              'Tracks stock and expiry dates — items expiring within 30 days are highlighted in red with dispensing guards.'
             )}
           </p>
         </div>
@@ -262,7 +390,7 @@ export function PharmacyInventoryView({
           <button
             type="button"
             onClick={() => setTab('dispense')}
-            className={`px-4 py-2 rounded-lg text-xs font-bold cursor-pointer ${
+            className={`px-4 py-2 rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap ${
               tab === 'dispense' ? 'bg-[#0B1B3A] text-white' : 'text-slate-700'
             }`}
           >
@@ -271,7 +399,7 @@ export function PharmacyInventoryView({
           <button
             type="button"
             onClick={() => setTab('store')}
-            className={`px-4 py-2 rounded-lg text-xs font-bold cursor-pointer ${
+            className={`px-4 py-2 rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap ${
               tab === 'store' ? 'bg-[#0B1B3A] text-white' : 'text-slate-700'
             }`}
           >
@@ -280,11 +408,43 @@ export function PharmacyInventoryView({
         </div>
       </div>
 
+      {/* Expiry Date Alert Banner (Expired + Within 30 Days) */}
+      {(expiredItems.length > 0 || expiringSoonItems.length > 0) && (
+        <div className="p-4 rounded-2xl bg-red-50 border border-red-300 space-y-1.5">
+          <div className="text-xs font-black text-red-900 flex items-center gap-2">
+            <CalendarClock size={16} className="text-red-600 shrink-0" />
+            {t(
+              'የመድሀኒት አገልግሎት ጊዜ ማብቂያ ማስጠንቀቂያ (በ30 ቀን ውስጥ / ያለፈበት)',
+              'Expiry Date Alert (Expired or Within 30 Days)'
+            )}
+          </div>
+          {expiredItems.length > 0 && (
+            <div className="text-xs text-red-800 font-bold">
+              {t('ጊዜያቸው ያለፈባቸው (መስጠት ተከልክሏል):', 'EXPIRED (Dispensing Blocked):')}{' '}
+              {expiredItems
+                .map((i) => `${i.name_am} (${i.expiry_date})`)
+                .join(' · ')}
+            </div>
+          )}
+          {expiringSoonItems.length > 0 && (
+            <div className="text-xs text-red-700 font-semibold">
+              {t('በ30 ቀን ውስጥ የሚያበቁ:', 'Expiring ≤ 30 Days:')}{' '}
+              {expiringSoonItems
+                .map((i) => {
+                  const d = getInventoryExpiryStatus(i.expiry_date).daysRemaining;
+                  return `${i.name_am} (${d}d — ${i.expiry_date})`;
+                })
+                .join(' · ')}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Out of Stock Global Alert */}
       {(outOfStockItems.length > 0 || lowStockItems.length > 0) && (
-        <div className="p-4 rounded-2xl bg-red-50 border border-red-200 space-y-1">
-          <div className="text-xs font-black text-red-900 flex items-center gap-2">
-            <AlertTriangle size={16} className="text-red-600" />
+        <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 space-y-1">
+          <div className="text-xs font-black text-amber-950 flex items-center gap-2">
+            <AlertTriangle size={16} className="text-amber-700" />
             {t('የስቶር ማለቂያ ማስጠንቀቂያ (Stock Alert)', 'Pharmacy Store Stock Alert')}
           </div>
           {outOfStockItems.length > 0 && (
@@ -294,7 +454,7 @@ export function PharmacyInventoryView({
             </div>
           )}
           {lowStockItems.length > 0 && (
-            <div className="text-xs text-amber-800 font-semibold">
+            <div className="text-xs text-amber-900 font-semibold">
               {t('ሊያልቁ የተቃረቡ (Low Stock):', 'Low Stock:')}{' '}
               {lowStockItems.map((i) => `${i.name_am} (${i.quantity})`).join(' · ')}
             </div>
@@ -306,7 +466,7 @@ export function PharmacyInventoryView({
         <div
           className={`p-4 rounded-xl border text-xs font-bold flex items-center gap-2 ${
             alertMsg.type === 'warn'
-              ? 'bg-amber-50 border-amber-300 text-amber-950'
+              ? 'bg-red-50 border-red-300 text-red-900'
               : 'bg-emerald-50 border-emerald-200 text-emerald-900'
           }`}
         >
@@ -331,7 +491,8 @@ export function PharmacyInventoryView({
                     </div>
                     <h3 className="text-base font-black text-[#0B1B3A]">{v.patient_name_am}</h3>
                     <div className="text-xs text-slate-600">
-                      {t('አዛዥ ሀኪም', 'Ordered by')}: <span className="font-bold">{v.assigned_doctor_name}</span>
+                      {t('አዛዥ ሀኪም', 'Ordered by')}:{' '}
+                      <span className="font-bold">{v.assigned_doctor_name}</span>
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
@@ -358,32 +519,73 @@ export function PharmacyInventoryView({
                 <div className="space-y-2">
                   {(v.prescriptions || []).map((rx) => {
                     const invMatch = rx.inventory_item_id
-                      ? inventory.find((i) => i.id === rx.inventory_item_id)
+                      ? inventory.find((i) => i.id === rx.inventory_item_id) || null
                       : null;
+                    const exp = getInventoryExpiryStatus(invMatch?.expiry_date);
+                    const isRedExpiry = exp.status === 'expired' || exp.status === 'expiring_soon';
+                    const isExpired = exp.status === 'expired';
+
                     return (
                       <div
                         key={rx.id}
-                        className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        className={`p-3.5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                          isRedExpiry
+                            ? 'bg-red-50 border-red-300'
+                            : 'bg-slate-50 border-slate-200'
+                        }`}
                       >
-                        <div className="text-xs space-y-0.5">
-                          <div className="font-black text-slate-900 text-sm">{rx.item_name}</div>
+                        <div className="text-xs space-y-1">
+                          <div className="font-black text-slate-900 text-sm flex flex-wrap items-center gap-2">
+                            <span>{rx.item_name}</span>
+                            {isRedExpiry && invMatch?.expiry_date && (
+                              <span className="text-xs font-bold text-red-700 flex items-center gap-1">
+                                <CalendarClock size={13} />
+                                {renderExpiryLabel(invMatch.expiry_date)} ({invMatch.expiry_date})
+                              </span>
+                            )}
+                          </div>
                           <div className="text-slate-600">
-                            {t('መጠን', 'Qty')}: <span className="font-mono font-bold">{rx.quantity}</span> · {rx.dosage} ·{' '}
+                            {t('መጠን', 'Qty')}:{' '}
+                            <span className="font-mono font-bold">{rx.quantity}</span> · {rx.dosage} ·{' '}
                             {rx.duration} · {t('አዛዥ', 'By')}: {rx.prescribed_by}
                           </div>
                           {invMatch ? (
-                            <div
-                              className={`font-bold ${
-                                invMatch.quantity <= 0 ? 'text-red-700' : 'text-emerald-700'
-                              }`}
-                            >
-                              {invMatch.quantity <= 0
-                                ? t('በስቶር አልቋል (0)', 'Store Stock: 0 (Out of Stock)')
-                                : t(`በስቶር ቀሪ: ${invMatch.quantity} ${invMatch.unit}`, `In Store: ${invMatch.quantity} ${invMatch.unit}`)}
+                            <div className="flex flex-wrap items-center gap-3">
+                              <span
+                                className={`font-bold ${
+                                  invMatch.quantity <= 0 ? 'text-red-700' : 'text-emerald-700'
+                                }`}
+                              >
+                                {invMatch.quantity <= 0
+                                  ? t('በስቶር አልቋል (0)', 'Store Stock: 0 (Out of Stock)')
+                                  : t(
+                                      `በስቶር ቀሪ: ${invMatch.quantity} ${invMatch.unit}`,
+                                      `In Store: ${invMatch.quantity} ${invMatch.unit}`
+                                    )}
+                              </span>
+                              {invMatch.expiry_date && (
+                                <span
+                                  className={`font-mono ${
+                                    isRedExpiry ? 'text-red-700 font-black' : 'text-slate-500'
+                                  }`}
+                                >
+                                  {t('የሚያበቃበት', 'Expiry')}: {invMatch.expiry_date}
+                                </span>
+                              )}
                             </div>
                           ) : (
                             <div className="font-bold text-red-700">
                               {t('በስቶር ያልተመዘገበ (Not Registered)', 'Not Registered in Store')}
+                            </div>
+                          )}
+
+                          {isExpired && (
+                            <div className="text-xs font-extrabold text-red-800 flex items-center gap-1">
+                              <ShieldAlert size={13} />
+                              {t(
+                                'ይህ መድሀኒት ጊዜው ስላለፈበት ለታካሚ መስጠት አይቻልም!',
+                                'Dispensing blocked: medication is past its expiry date.'
+                              )}
                             </div>
                           )}
                         </div>
@@ -393,9 +595,11 @@ export function PharmacyInventoryView({
                             <span className="px-3 py-1.5 rounded-lg bg-emerald-100 text-emerald-900 text-xs font-black flex items-center gap-1">
                               <Check size={14} /> {t('ተሰጥቷል ✓', 'Given ✓')}
                             </span>
-                          ) : rx.dispense_status === 'out_of_stock' || rx.dispense_status === 'not_registered' ? (
+                          ) : rx.dispense_status === 'out_of_stock' ||
+                            rx.dispense_status === 'not_registered' ? (
                             <span className="px-3 py-1.5 rounded-lg bg-red-100 text-red-900 text-xs font-black flex items-center gap-1">
-                              <XCircle size={14} /> {t('አልተሰጠም / በስቶር የለም', 'Not Given / Unavailable')}
+                              <XCircle size={14} />{' '}
+                              {t('አልተሰጠም / በስቶር የለም', 'Not Given / Unavailable')}
                             </span>
                           ) : null}
 
@@ -403,21 +607,29 @@ export function PharmacyInventoryView({
                             <>
                               <button
                                 type="button"
-                                disabled={busyKey === `${v.id}_${rx.id}`}
-                                onClick={() => handleDispenseItem(v, rx, 'given')}
-                                className="px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                disabled={busyKey === `${v.id}_${rx.id}` || isExpired}
+                                onClick={() => handleDispenseClick(v, rx, invMatch)}
+                                className={`px-3 py-2 rounded-xl text-white text-xs font-bold flex items-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                                  exp.status === 'expiring_soon'
+                                    ? 'bg-red-700 hover:bg-red-800'
+                                    : 'bg-emerald-700 hover:bg-emerald-800'
+                                }`}
                               >
                                 <Check size={14} />
-                                {t('ሰጥቻለሁ (ራይት)', 'Dispense ✓')}
+                                {isExpired
+                                  ? t('ተከልክሏል (Expired)', 'Blocked (Expired)')
+                                  : exp.status === 'expiring_soon'
+                                    ? t('በማስጠንቀቂያ ስጥ', 'Warn & Dispense')
+                                    : t('ሰጥቻለሁ (ራይት)', 'Dispense ✓')}
                               </button>
                               <button
                                 type="button"
                                 disabled={busyKey === `${v.id}_${rx.id}`}
-                                onClick={() => handleDispenseItem(v, rx, 'out_of_stock')}
+                                onClick={() => executeDispenseItem(v, rx, 'out_of_stock')}
                                 className="px-3 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
                               >
                                 <XCircle size={14} />
-                                {t('በስቶር የለም', 'Out of Stock')}
+                                {t('በስቶር የለም', 'Unavailable')}
                               </button>
                             </>
                           )}
@@ -443,67 +655,105 @@ export function PharmacyInventoryView({
               {t('አዲስ መድሀኒት ወይም የህክምና ቁሳቁስ በስቶር መዝግብ', 'Register Medicine or Medical Supply in Store')}
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              <input
-                type="text"
-                required
-                value={nameAm}
-                onChange={(e) => setNameAm(e.target.value)}
-                placeholder={t('ስም (አማርኛ) - ምሳሌ አሞክሲሲሊን', 'Name (Amharic)')}
-                className="px-3 py-2.5 rounded-xl border border-slate-300 text-sm outline-none"
-              />
-              <input
-                type="text"
-                required
-                value={nameEn}
-                onChange={(e) => setNameEn(e.target.value)}
-                placeholder={t('ስም (English) - e.g. Amoxicillin 500mg', 'Name (English)')}
-                className="px-3 py-2.5 rounded-xl border border-slate-300 text-sm outline-none"
-              />
-              <select
-                value={category}
-                onChange={(e) => setCategory(e.target.value as any)}
-                className="px-3 py-2.5 rounded-xl border border-slate-300 text-sm font-bold bg-white outline-none"
-              >
-                <option value="medicine">{t('መድሀኒት (Medicine)', 'Medicine')}</option>
-                <option value="supply">{t('የህክምና ቁሳቁስ (Supply)', 'Medical Supply')}</option>
-                <option value="equipment">{t('መሳሪያ (Equipment)', 'Equipment')}</option>
-              </select>
-              <input
-                type="text"
-                value={unit}
-                onChange={(e) => setUnit(e.target.value)}
-                placeholder={t('መለኪያ (Tablets / Box / Vial)', 'Unit')}
-                className="px-3 py-2.5 rounded-xl border border-slate-300 text-sm outline-none"
-              />
-              <input
-                type="number"
-                min={0}
-                value={quantity}
-                onChange={(e) => setQuantity(Number(e.target.value))}
-                placeholder={t('ብዛት (Quantity)', 'Quantity')}
-                className="px-3 py-2.5 rounded-xl border border-slate-300 text-sm font-mono outline-none"
-              />
-              <input
-                type="number"
-                min={0}
-                value={minThreshold}
-                onChange={(e) => setMinThreshold(Number(e.target.value))}
-                placeholder={t('ዝቅተኛ ማንቂያ (Min Alert)', 'Min Alert')}
-                className="px-3 py-2.5 rounded-xl border border-slate-300 text-sm font-mono outline-none"
-              />
-              <input
-                type="text"
-                value={batchNumber}
-                onChange={(e) => setBatchNumber(e.target.value)}
-                placeholder={t('ባች ቁጥር (Batch #)', 'Batch #')}
-                className="px-3 py-2.5 rounded-xl border border-slate-300 text-sm font-mono outline-none"
-              />
-              <input
-                type="date"
-                value={expiryDate}
-                onChange={(e) => setExpiryDate(e.target.value)}
-                className="px-3 py-2.5 rounded-xl border border-slate-300 text-sm font-mono outline-none"
-              />
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  {t('ስም (አማርኛ)*', 'Name (Amharic)*')}
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={nameAm}
+                  onChange={(e) => setNameAm(e.target.value)}
+                  placeholder={t('ምሳሌ አሞክሲሲሊን', 'Amoxicillin')}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  {t('ስም (English)*', 'Name (English)*')}
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={nameEn}
+                  onChange={(e) => setNameEn(e.target.value)}
+                  placeholder="Amoxicillin 500mg"
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  {t('ምድብ', 'Category')}
+                </label>
+                <select
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value as any)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm font-bold bg-white outline-none"
+                >
+                  <option value="medicine">{t('መድሀኒት (Medicine)', 'Medicine')}</option>
+                  <option value="supply">{t('የህክምና ቁሳቁስ (Supply)', 'Medical Supply')}</option>
+                  <option value="equipment">{t('መሳሪያ (Equipment)', 'Equipment')}</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  {t('መለኪያ', 'Unit')}
+                </label>
+                <input
+                  type="text"
+                  value={unit}
+                  onChange={(e) => setUnit(e.target.value)}
+                  placeholder="Tablets / Box / Vial"
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  {t('ብዛት', 'Quantity')}
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={quantity}
+                  onChange={(e) => setQuantity(Number(e.target.value))}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm font-mono tabular-nums outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  {t('ዝቅተኛ ማንቂያ', 'Min Alert Threshold')}
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={minThreshold}
+                  onChange={(e) => setMinThreshold(Number(e.target.value))}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm font-mono tabular-nums outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  {t('ባች ቁጥር', 'Batch #')}
+                </label>
+                <input
+                  type="text"
+                  value={batchNumber}
+                  onChange={(e) => setBatchNumber(e.target.value)}
+                  placeholder="BATCH-2026"
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm font-mono outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  {t('የመጠቀሚያ ጊዜ ማብቂያ (Expiry Date)', 'Expiry Date')}
+                </label>
+                <input
+                  type="date"
+                  value={expiryDate}
+                  onChange={(e) => setExpiryDate(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm font-mono outline-none"
+                />
+              </div>
             </div>
             <button
               type="submit"
@@ -515,6 +765,45 @@ export function PharmacyInventoryView({
             </button>
           </form>
 
+          {/* Store Filter Controls */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl">
+              <button
+                type="button"
+                onClick={() => setStoreFilter('all')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                  storeFilter === 'all' ? 'bg-white text-[#0B1B3A] shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                {t('ሁሉም', 'All Items')} ({inventory.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setStoreFilter('expiring')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                  storeFilter === 'expiring'
+                    ? 'bg-red-700 text-white shadow-xs'
+                    : 'text-red-700 hover:bg-red-50'
+                }`}
+              >
+                {t('≤ 30 ቀን / ጊዜው ያለፈ', 'Expiring ≤ 30d / Expired')} (
+                {expiredItems.length + expiringSoonItems.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setStoreFilter('low')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                  storeFilter === 'low'
+                    ? 'bg-amber-600 text-white shadow-xs'
+                    : 'text-amber-800 hover:bg-amber-50'
+                }`}
+              >
+                {t('ያለቀ / ዝቅተኛ', 'Low / Out of Stock')} (
+                {outOfStockItems.length + lowStockItems.length})
+              </button>
+            </div>
+          </div>
+
           <div className="bg-white rounded-2xl border border-slate-200 overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
@@ -522,44 +811,167 @@ export function PharmacyInventoryView({
                   <th className="px-4 py-3">{t('መድሀኒት / ማተሪያል', 'Item Name')}</th>
                   <th className="px-4 py-3">{t('ምድብ', 'Category')}</th>
                   <th className="px-4 py-3">{t('ቀሪ ብዛት', 'Stock')}</th>
-                  <th className="px-4 py-3">{t('የሚያበቃበት', 'Expiry')}</th>
+                  <th className="px-4 py-3">{t('የሚያበቃበት ቀን', 'Expiry Date')}</th>
                   <th className="px-4 py-3">{t('ሁኔታ', 'Status')}</th>
                   <th className="px-4 py-3 text-right">{t('መጨመሪያ', 'Restock')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
-                {inventory.map((item) => (
-                  <tr key={item.id} className="hover:bg-slate-50">
-                    <td className="px-4 py-3 font-bold text-slate-900">
-                      {item.name_am} <span className="text-slate-500 font-normal">({item.name_en})</span>
-                    </td>
-                    <td className="px-4 py-3 uppercase text-slate-600 font-semibold">{item.category}</td>
-                    <td className="px-4 py-3 font-mono font-black text-slate-900">
-                      {item.quantity} {item.unit}
-                    </td>
-                    <td className="px-4 py-3 font-mono text-slate-600">{item.expiry_date || '-'}</td>
-                    <td className="px-4 py-3 font-bold">
-                      {item.quantity <= 0 ? (
-                        <span className="text-red-700">{t('አልቋል (0)', 'OUT OF STOCK')}</span>
-                      ) : item.quantity <= item.min_threshold ? (
-                        <span className="text-amber-700">{t('ሊያልቅ ነው', 'Low Stock')}</span>
-                      ) : (
-                        <span className="text-emerald-700">{t('በቂ አለ', 'In Stock')}</span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => handleRestock(item, 20)}
-                        className="px-3 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold cursor-pointer"
-                      >
-                        +20
-                      </button>
+                {filteredInventory.map((item) => {
+                  const exp = getInventoryExpiryStatus(item.expiry_date);
+                  const isRedExpiry = exp.status === 'expired' || exp.status === 'expiring_soon';
+                  return (
+                    <tr
+                      key={item.id}
+                      className={
+                        isRedExpiry
+                          ? 'bg-red-50 hover:bg-red-100/80 text-red-950'
+                          : 'hover:bg-slate-50'
+                      }
+                    >
+                      <td className="px-4 py-3 font-bold">
+                        <div className={isRedExpiry ? 'text-red-950' : 'text-slate-900'}>
+                          {item.name_am}{' '}
+                          <span className="text-slate-500 font-normal">({item.name_en})</span>
+                        </div>
+                        {item.batch_number && (
+                          <div className="text-[11px] font-mono text-slate-500">
+                            Batch: {item.batch_number}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 uppercase text-slate-600 font-semibold">
+                        {item.category}
+                      </td>
+                      <td className="px-4 py-3 font-mono tabular-nums font-black text-slate-900">
+                        {item.quantity} {item.unit}
+                      </td>
+                      <td className="px-4 py-3 font-mono">
+                        <div className="flex flex-col gap-1">
+                          <input
+                            type="date"
+                            value={item.expiry_date || ''}
+                            onChange={(e) => handleUpdateExpiryDate(item, e.target.value)}
+                            className={`px-2 py-1 rounded-lg border text-xs font-mono ${
+                              isRedExpiry
+                                ? 'border-red-400 bg-white text-red-800 font-black'
+                                : 'border-slate-200 bg-white text-slate-700'
+                            }`}
+                          />
+                          {renderExpiryLabel(item.expiry_date)}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 font-bold">
+                        <div className="flex flex-col gap-0.5">
+                          {exp.status === 'expired' ? (
+                            <span className="text-red-700 font-black">
+                              {t('ጊዜው አልፏል — ተከልክሏል', 'EXPIRED (BLOCKED)')}
+                            </span>
+                          ) : exp.status === 'expiring_soon' ? (
+                            <span className="text-red-700 font-black">
+                              {t('≤ 30 ቀን ማስጠንቀቂያ', 'EXPIRING ≤ 30 DAYS')}
+                            </span>
+                          ) : null}
+                          {item.quantity <= 0 ? (
+                            <span className="text-red-700">{t('አልቋል (0)', 'OUT OF STOCK')}</span>
+                          ) : item.quantity <= item.min_threshold ? (
+                            <span className="text-amber-700">{t('ሊያልቅ ነው', 'Low Stock')}</span>
+                          ) : !isRedExpiry ? (
+                            <span className="text-emerald-700">{t('በቂ አለ', 'In Stock')}</span>
+                          ) : null}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => handleRestock(item, 20)}
+                          className="px-3 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold cursor-pointer tabular-nums"
+                        >
+                          +20
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {filteredInventory.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="py-10 text-center text-slate-400">
+                      {t('በዚህ ማጣሪያ ውስጥ የተገኘ መድሀኒት የለም።', 'No inventory items match this filter.')}
                     </td>
                   </tr>
-                ))}
+                )}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {/* Near-Expiry Dispensing Confirmation Warning Modal */}
+      {expiryConfirmTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[190] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="max-w-md w-full bg-white border border-red-300 rounded-2xl shadow-2xl overflow-hidden">
+            <div className="bg-red-700 text-white px-5 py-4 flex items-center gap-2.5">
+              <CalendarClock size={20} />
+              <h3 className="text-sm font-extrabold">
+                {t('የመድሀኒት ጊዜ ማብቂያ ማስጠንቀቂያ (≤ 30 ቀን)', 'Near-Expiry Medication Warning')}
+              </h3>
+            </div>
+            <div className="p-5 space-y-4 text-xs text-slate-700">
+              <p className="font-bold text-red-900 text-sm">
+                {expiryConfirmTarget.item.name_am} ({expiryConfirmTarget.item.name_en})
+              </p>
+              <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 space-y-1">
+                <div>
+                  {t('የሚያበቃበት ቀን', 'Expiry Date')}:{' '}
+                  <strong className="font-mono text-red-800">
+                    {expiryConfirmTarget.item.expiry_date}
+                  </strong>
+                </div>
+                <div>
+                  {t('የቀሩ ቀናት', 'Days Remaining')}:{' '}
+                  <strong className="font-mono text-red-800 tabular-nums">
+                    {expiryConfirmTarget.daysRemaining === 0
+                      ? t('ዛሬ ያበቃል', 'Expires Today (0 days)')
+                      : `${expiryConfirmTarget.daysRemaining} ${t('ቀናት', 'days')}`}
+                  </strong>
+                </div>
+                {expiryConfirmTarget.item.batch_number && (
+                  <div>
+                    Batch: <strong className="font-mono">{expiryConfirmTarget.item.batch_number}</strong>
+                  </div>
+                )}
+              </div>
+              <p className="text-slate-600 leading-relaxed">
+                {t(
+                  'ይህ መድሀኒት በ30 ቀን ውስጥ የሚያበቃ ስለሆነ የህክምናው ቆይታ ከማብቂያው ቀን በፊት መጠናቀቁን ያረጋግጡ። ለመስጠት እርግጠኛ ነዎት?',
+                  'This item expires within 30 days. Verify the treatment course finishes before expiry before dispensing.'
+                )}
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setExpiryConfirmTarget(null)}
+                  className="min-h-[44px] px-4 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-50 text-xs font-bold"
+                >
+                  {t('ተመለስ / ሰርዝ', 'Cancel')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = expiryConfirmTarget;
+                    setExpiryConfirmTarget(null);
+                    executeDispenseItem(target.visit, target.rx, 'given');
+                  }}
+                  className="min-h-[44px] px-4 rounded-xl bg-red-700 hover:bg-red-800 text-white text-xs font-extrabold"
+                >
+                  {t('አረጋግጬ ስጥ', 'Confirm & Dispense')}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

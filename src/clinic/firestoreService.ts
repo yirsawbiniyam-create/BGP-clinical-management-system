@@ -26,6 +26,7 @@ import {
   ClinicVisit,
   PoliceIDRecord,
   currentMonthKey,
+  getInventoryExpiryStatus,
   hashPassword,
   sanitizeText,
   todayDateKey
@@ -423,7 +424,11 @@ export async function dispenseInventoryStock(
         return { success: false, remaining: 0, reason: 'not_registered' };
       }
       const data = snap.data() as ClinicInventoryItem;
+      const expiryInfo = getInventoryExpiryStatus(data.expiry_date);
       const current = Number(data.quantity || 0);
+      if (expiryInfo.status === 'expired') {
+        return { success: false, remaining: current, reason: 'expired' };
+      }
       if (current <= 0) {
         return { success: false, remaining: 0, reason: 'out_of_stock' };
       }

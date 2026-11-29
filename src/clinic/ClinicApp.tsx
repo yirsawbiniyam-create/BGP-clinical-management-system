@@ -57,6 +57,7 @@ import {
   ClinicView,
   ClinicVisit,
   LangMode,
+  getInventoryExpiryStatus,
   hashPassword,
   todayDateKey,
   verifyPassword
@@ -684,6 +685,10 @@ export function ClinicApp() {
   const lowStockCount = inventory.filter(
     (i) => i.quantity > 0 && i.quantity <= (i.min_threshold || 10)
   ).length;
+  const expiryAlertCount = inventory.filter((i) => {
+    const st = getInventoryExpiryStatus(i.expiry_date).status;
+    return st === 'expired' || st === 'expiring_soon';
+  }).length;
   const onDutyCount = staffList.filter((s) => s.is_on_duty_now).length;
 
   const upcomingAppointments = visits.filter(
@@ -927,15 +932,24 @@ export function ClinicApp() {
                   </button>
                 </div>
 
-                {/* Zero / Low Stock Warning Banner */}
-                {(zeroStockCount > 0 || lowStockCount > 0) && (
-                  <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
+                {/* Zero / Low Stock & Expiry Warning Banner */}
+                {(zeroStockCount > 0 || lowStockCount > 0 || expiryAlertCount > 0) && (
+                  <div
+                    className={`p-3.5 rounded-2xl border flex flex-wrap items-center justify-between gap-2 text-xs font-bold ${
+                      expiryAlertCount > 0
+                        ? 'bg-red-50 border-red-300 text-red-950'
+                        : 'bg-amber-50 border-amber-300 text-amber-950'
+                    }`}
+                  >
                     <div className="flex items-center gap-2">
-                      <AlertTriangle size={18} className="text-amber-700 shrink-0" />
+                      <AlertTriangle
+                        size={18}
+                        className={expiryAlertCount > 0 ? 'text-red-600 shrink-0' : 'text-amber-700 shrink-0'}
+                      />
                       <span>
                         {t(
-                          `የመድሀኒት መጋዘን ማስጠንቀቂያ፡ ${zeroStockCount} አልቋል፣ ${lowStockCount} በማለቅ ላይ ነው።`,
-                          `Pharmacy Store Alert: ${zeroStockCount} out of stock, ${lowStockCount} running low.`
+                          `የመድሀኒት መጋዘን ማስጠንቀቂያ፡ ${zeroStockCount} አልቋል፣ ${lowStockCount} በማለቅ ላይ፣ ${expiryAlertCount} የመጠቀሚያ ጊዜው ያለፈ / ≤ 30 ቀን።`,
+                          `Pharmacy Store Alert: ${zeroStockCount} out of stock, ${lowStockCount} low stock, ${expiryAlertCount} expired or expiring ≤ 30 days.`
                         )}
                       </span>
                     </div>
