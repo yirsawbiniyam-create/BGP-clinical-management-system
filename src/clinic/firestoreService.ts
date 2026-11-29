@@ -812,35 +812,65 @@ export async function requestClinicalAssistance(params: {
   lang: LangMode;
 }): Promise<ClinicalAssistResponse> {
   await ensureAnonymousFirebaseAuth();
-  const token = await auth.currentUser?.getIdToken();
-  if (!token) {
-    throw new Error('Authentication token unavailable. Please refresh or sign in again.');
+
+  const sendAttempt = async (forceRefreshToken: boolean): Promise<Response> => {
+    const token = await auth.currentUser?.getIdToken(forceRefreshToken);
+    if (!token) {
+      throw new Error('Authentication token unavailable. Please refresh or sign in again.');
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 35000);
+    try {
+      return await fetch('/api/gemini/assist', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          department: params.department,
+          question: params.question,
+          contextSummary: params.contextSummary || '',
+          imageDataUrl: params.imageDataUrl || '',
+          lang: params.lang
+        }),
+        signal: controller.signal
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  let resp = await sendAttempt(false);
+
+  // Refresh Firebase ID token once if expired/rejected
+  if (resp.status === 401) {
+    resp = await sendAttempt(true);
+  } else if (resp.status >= 500 && resp.status <= 504 && resp.status !== 503) {
+    // Brief exponential backoff retry once for transient server/proxy 5xx glitches
+    await new Promise((r) => setTimeout(r, 700));
+    resp = await sendAttempt(false);
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 35000);
-  try {
-    const resp = await fetch('/api/gemini/assist', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`
-      },
-      body: JSON.stringify({
-        department: params.department,
-        question: params.question,
-        contextSummary: params.contextSummary || '',
-        imageDataUrl: params.imageDataUrl || '',
-        lang: params.lang
-      }),
-      signal: controller.signal
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      throw new Error(data?.error || `Assistant request failed (${resp.status})`);
+  const rawText = await resp.text().catch(() => '');
+  let data: any = {};
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      data = {};
     }
-    return data as ClinicalAssistResponse;
-  } finally {
-    clearTimeout(timer);
   }
+
+  if (!resp.ok) {
+    throw new Error(
+      data?.error ||
+        (resp.status === 503
+          ? 'የAI አገልግሎት ቁልፍ (GEMINI_API_KEY) አልተዋቀረም፤ እባክዎ የመተግበሪያውን Settings > Secrets ያረጋግጡ ወይም ከታች ያለውን የክፍሎች ምክክር እና Offline ማጣቀሻ ይጠቀሙ።'
+          : `Assistant request failed (${resp.status})`)
+    );
+  }
+
+  return data as ClinicalAssistResponse;
 }

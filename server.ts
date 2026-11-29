@@ -3,7 +3,7 @@ import express from "express";
 import fs from "fs";
 import path from "path";
 import { createServer as createViteServer } from "vite";
-import { GoogleGenAI, Type } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 
 // Load Firebase Web Config to verify Firebase Auth ID tokens on protected API routes
 let firebaseWebApiKey = process.env.FIREBASE_API_KEY || "";
@@ -19,7 +19,7 @@ try {
 
 // Server-side @google/genai client (API key remains exclusively on server)
 function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = (process.env.GEMINI_API_KEY || process.env.API_KEY || "").trim();
   if (!apiKey) return null;
   return new GoogleGenAI({
     apiKey,
@@ -29,6 +29,67 @@ function getGeminiClient(): GoogleGenAI | null {
       },
     },
   });
+}
+
+function extractGeminiError(error: any): { status: number; message: string } {
+  const rawStatus = typeof error?.status === "number" ? error.status : 500;
+  let message =
+    typeof error?.message === "string" && error.message.trim()
+      ? error.message.trim()
+      : "Failed to process clinical consultation request.";
+
+  // Unwrap nested JSON ApiError message if @google/genai serialized an HTTP error payload
+  if (message.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(message);
+      const inner = parsed?.error || parsed;
+      if (typeof inner?.message === "string" && inner.message.trim()) {
+        message = inner.message.trim();
+      }
+      if (inner?.status === "PERMISSION_DENIED" || rawStatus === 403) {
+        return {
+          status: 403,
+          message:
+            "Gemini API permission denied (403). Please verify your GEMINI_API_KEY in Settings > Secrets.",
+        };
+      }
+      if (inner?.status === "INVALID_ARGUMENT" && /api.?key/i.test(message)) {
+        return {
+          status: 400,
+          message:
+            "Invalid GEMINI_API_KEY (400). Please check your API key in Settings > Secrets.",
+        };
+      }
+      if (inner?.status === "RESOURCE_EXHAUSTED" || rawStatus === 429) {
+        return {
+          status: 429,
+          message:
+            "Assistant rate or quota limit reached (429). Please try again shortly or check Settings > Secrets.",
+        };
+      }
+    } catch {
+      // Keep original message if not JSON
+    }
+  }
+
+  const safeStatus = rawStatus >= 400 && rawStatus < 600 ? rawStatus : 500;
+  return { status: safeStatus, message };
+}
+
+async function withGeminiRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
+  let lastError: any;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await fn();
+    } catch (err: any) {
+      lastError = err;
+      const status = typeof err?.status === "number" ? err.status : 500;
+      const retryable = status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
+      if (!retryable || attempt === maxRetries) break;
+      await new Promise((r) => setTimeout(r, 450 * Math.pow(2, attempt)));
+    }
+  }
+  throw lastError;
 }
 
 // Sliding-window rate limiter per IP / UID to protect /api/* from brute force & abuse
@@ -313,63 +374,89 @@ async function startServer() {
         "Always include a clear medical safety disclaimer reminding the clinician/technician to confirm with physical examination and official guidelines.",
       ].join(" ");
 
-      const response = await ai.models.generateContent({
-        model: "gemini-4-hydrogen",
-        contents: { parts },
-        config: {
-          systemInstruction,
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              summary: {
-                type: Type.STRING,
-                description: "Direct answer and clinical/lab/pharmacy assessment.",
+      const response = await withGeminiRetry(() =>
+        ai.models.generateContent({
+          model: "gemini-4-hydrogen",
+          contents: { parts },
+          config: {
+            systemInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                summary: {
+                  type: Type.STRING,
+                  description: "Direct answer and clinical/lab/pharmacy assessment.",
+                },
+                action_steps: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                  description: "Concrete step-by-step clinical, diagnostic, or dispensing actions.",
+                },
+                red_flags_and_referral: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                  description:
+                    "Danger/red-flag signs and exact criteria or stabilization steps before hospital referral.",
+                },
+                department_collaboration: {
+                  type: Type.STRING,
+                  description:
+                    "How Doctor, Laboratory, Pharmacy, and Injection rooms should coordinate or what to double-check together.",
+                },
+                disclaimer: {
+                  type: Type.STRING,
+                  description: "Brief clinical verification safety reminder.",
+                },
               },
-              action_steps: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: "Concrete step-by-step clinical, diagnostic, or dispensing actions.",
-              },
-              red_flags_and_referral: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description:
-                  "Danger/red-flag signs and exact criteria or stabilization steps before hospital referral.",
-              },
-              department_collaboration: {
-                type: Type.STRING,
-                description:
-                  "How Doctor, Laboratory, Pharmacy, and Injection rooms should coordinate or what to double-check together.",
-              },
-              disclaimer: {
-                type: Type.STRING,
-                description: "Brief clinical verification safety reminder.",
-              },
+              required: [
+                "summary",
+                "action_steps",
+                "red_flags_and_referral",
+                "department_collaboration",
+                "disclaimer",
+              ],
             },
-            required: [
-              "summary",
-              "action_steps",
-              "red_flags_and_referral",
-              "department_collaboration",
-              "disclaimer",
-            ],
           },
-        },
-      });
+        })
+      );
 
-      const rawText = (response.text || "").trim();
+      let rawText = (response.text || "").trim();
       if (!rawText) {
         return res.status(502).json({ error: "Empty response from clinical assistant model." });
       }
-      const parsed = JSON.parse(rawText);
-      return res.json(parsed);
+      // Strip optional markdown JSON fences if returned
+      rawText = rawText.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+
+      try {
+        const parsed = JSON.parse(rawText);
+        return res.json({
+          summary: String(parsed?.summary || rawText),
+          action_steps: Array.isArray(parsed?.action_steps) ? parsed.action_steps.map(String) : [],
+          red_flags_and_referral: Array.isArray(parsed?.red_flags_and_referral)
+            ? parsed.red_flags_and_referral.map(String)
+            : [],
+          department_collaboration: String(parsed?.department_collaboration || ""),
+          disclaimer: String(
+            parsed?.disclaimer ||
+              "Confirm with physical examination, vital signs, and official Ethiopian MoH clinical guidelines."
+          ),
+        });
+      } catch {
+        return res.json({
+          summary: rawText,
+          action_steps: [],
+          red_flags_and_referral: [],
+          department_collaboration: "",
+          disclaimer:
+            "Confirm with physical examination, vital signs, and official Ethiopian MoH clinical guidelines.",
+        });
+      }
     } catch (error: any) {
       console.error("Clinical Assistant Error:", error);
-      const status = typeof error?.status === "number" ? error.status : 500;
-      return res.status(status >= 400 && status < 600 ? status : 500).json({
-        error: error?.message || "Failed to process clinical consultation request.",
-      });
+      const { status, message } = extractGeminiError(error);
+      return res.status(status).json({ error: message });
     }
   });
 
@@ -401,17 +488,53 @@ async function startServer() {
         return res.status(503).json({ error: "Translation service not configured" });
       }
 
-      const response = await ai.models.generateContent({
-        model: "gemini-4-hydrogen",
-        contents: prompt.trim(),
-      });
+      const response = await withGeminiRetry(() =>
+        ai.models.generateContent({
+          model: "gemini-4-hydrogen",
+          contents: prompt.trim(),
+          config: { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } },
+        })
+      );
 
       return res.json({ text: response.text || "" });
     } catch (error: any) {
       console.error("Gemini Proxy Error:", error);
-      return res.status(500).json({ error: "Failed to process translation request" });
+      const { status, message } = extractGeminiError(error);
+      return res.status(status).json({ error: message });
     }
   });
+
+  // Unmatched /api/* routes return JSON 404 (never fall through to Vite/HTML)
+  app.use("/api", (req, res) => {
+    res.status(404).json({ error: `API endpoint not found: ${req.method} ${req.originalUrl}` });
+  });
+
+  // Express JSON error middleware (handles PayloadTooLargeError, malformed JSON, etc. as JSON)
+  app.use(
+    (
+      err: any,
+      req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (!req.path.startsWith("/api")) {
+        return next(err);
+      }
+      console.error("API Middleware Error:", err);
+      const status =
+        typeof err?.status === "number"
+          ? err.status
+          : typeof err?.statusCode === "number"
+          ? err.statusCode
+          : 500;
+      const safeStatus = status >= 400 && status < 600 ? status : 500;
+      const msg =
+        err?.type === "entity.too.large"
+          ? "Request payload too large. Please attach a smaller image."
+          : err?.message || "Unexpected server error.";
+      return res.status(safeStatus).json({ error: msg });
+    }
+  );
 
   // Vite middleware for development
   if (process.env.NODE_ENV !== "production") {

@@ -637,9 +637,29 @@ export const ClinicalAssistantPanel: React.FC<ClinicalAssistantPanelProps> = ({
             </form>
 
             {aiError && (
-              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-900 text-xs font-bold flex items-start gap-2">
-                <AlertTriangle size={16} className="shrink-0 mt-0.5" />
-                <span>{aiError}</span>
+              <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-900 text-xs space-y-2.5">
+                <div className="font-bold flex items-start gap-2">
+                  <AlertTriangle size={16} className="shrink-0 mt-0.5 text-red-600" />
+                  <span>{aiError}</span>
+                </div>
+                <div className="flex flex-wrap gap-2 pl-6">
+                  <button
+                    type="button"
+                    onClick={() => setTab('peer')}
+                    className="px-3 py-1.5 rounded-lg bg-[#047857] text-white text-[11px] font-bold inline-flex items-center gap-1"
+                  >
+                    <Users size={12} />
+                    <span>{t('ከክፍሎች ጋር ተማከር (Peer Consult)', 'Ask Peer Departments')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTab('refs')}
+                    className="px-3 py-1.5 rounded-lg bg-amber-600 text-white text-[11px] font-bold inline-flex items-center gap-1"
+                  >
+                    <BookOpen size={12} />
+                    <span>{t('ፈጣን Offline ማጣቀሻ ክፈት', 'Open Offline Protocols')}</span>
+                  </button>
+                </div>
               </div>
             )}
 
