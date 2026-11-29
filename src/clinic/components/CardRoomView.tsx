@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ClipboardList,
   QrCode,
@@ -61,6 +61,13 @@ export function CardRoomView({
   const [sending, setSending] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [showCardModal, setShowCardModal] = useState(false);
+
+  useEffect(() => {
+    if (preselectedPatient) {
+      setSelectedPatient(preselectedPatient);
+      setSelectedPerson('self');
+    }
+  }, [preselectedPatient]);
 
   const doctors = useMemo(
     () => staffList.filter((s) => s.active !== false && (s.role === 'Doctor' || s.role === 'Injection')),

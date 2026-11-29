@@ -41,6 +41,7 @@ interface PatientRegistrationWizardProps {
   assets: ClinicAssets;
   lang: LangMode;
   mode: 'card_room' | 'self_qr';
+  initialPoliceId?: string;
   onCompleteAndDispatch?: (patient: ClinicPatient) => void;
 }
 
@@ -48,18 +49,26 @@ export function PatientRegistrationWizard({
   assets,
   lang,
   mode,
+  initialPoliceId = '',
   onCompleteAndDispatch
 }: PatientRegistrationWizardProps) {
   const t = (am: string, en: string) => (lang === 'am' ? am : en);
 
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
-  const [idInput, setIdInput] = useState('');
+  const [idInput, setIdInput] = useState(initialPoliceId);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [showWallQrModal, setShowWallQrModal] = useState(false);
   const [lookingUp, setLookingUp] = useState(false);
   const [lookupError, setLookupError] = useState('');
   const [existingPatient, setExistingPatient] = useState<ClinicPatient | null>(null);
   const [policeRecord, setPoliceRecord] = useState<PoliceIDRecord | null>(null);
+
+  React.useEffect(() => {
+    if (initialPoliceId) {
+      setStep(1);
+      handleLookup(initialPoliceId);
+    }
+  }, [initialPoliceId]);
 
   const [familyMembers, setFamilyMembers] = useState<FamilyMember[]>([]);
   const [familyDraft, setFamilyDraft] = useState<{

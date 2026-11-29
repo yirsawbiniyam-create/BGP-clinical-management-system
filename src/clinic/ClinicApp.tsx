@@ -71,6 +71,7 @@ import { LiveQueueScreen } from './components/LiveQueueScreen';
 import { AttendanceDutyView } from './components/AttendanceDutyView';
 import { PatientHistoryPortal } from './components/PatientHistoryPortal';
 import { AdminSettingsView } from './components/AdminSettingsView';
+import { QuickQRScannerOverlay } from './components/QuickQRScannerOverlay';
 
 const SESSION_STORAGE_KEY = 'bgr_clinic_session_v1';
 
@@ -158,7 +159,20 @@ export function ClinicApp() {
   const [activeView, setActiveView] = useState<ClinicView>('hub');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [preselectedPatient, setPreselectedPatient] = useState<ClinicPatient | null>(null);
+  const [preselectedPoliceIdForReg, setPreselectedPoliceIdForReg] = useState<string>('');
   const [historyCardTarget, setHistoryCardTarget] = useState<string>('');
+  const [quickScannerOpen, setQuickScannerOpen] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setQuickScannerOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   // Live Firestore collections
   const [patients, setPatients] = useState<ClinicPatient[]>([]);
@@ -772,8 +786,18 @@ export function ClinicApp() {
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
+              onClick={() => setQuickScannerOpen(true)}
+              className="min-h-[40px] px-3.5 rounded-xl bg-[#C89B2B] hover:bg-[#b58922] text-[#0B1B3A] text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              title="Ctrl+K"
+            >
+              <QrCode size={16} />
+              <span className="hidden sm:inline">{t('ፈጣን QR ስካን', 'Quick QR Scan')}</span>
+              <span className="sm:hidden">{t('ስካን', 'Scan')}</span>
+            </button>
+            <button
+              type="button"
               onClick={() => changeLang(lang === 'am' ? 'en' : 'am')}
-              className="min-h-[40px] px-3 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold flex items-center gap-1.5"
+              className="min-h-[40px] px-3 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Languages size={15} />
               <span>{lang === 'am' ? 'EN' : 'አማ'}</span>
@@ -781,7 +805,7 @@ export function ClinicApp() {
             <button
               type="button"
               onClick={handleLogout}
-              className="min-h-[40px] px-3 rounded-xl bg-rose-600/90 hover:bg-rose-600 text-xs font-bold flex items-center gap-1.5"
+              className="min-h-[40px] px-3 rounded-xl bg-rose-600/90 hover:bg-rose-600 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <LogOut size={15} />
               <span className="hidden sm:inline">{t('ውጣ', 'Logout')}</span>
@@ -872,6 +896,37 @@ export function ClinicApp() {
           <main className="flex-1 p-3 sm:p-5 lg:p-6 min-w-0 max-w-7xl mx-auto w-full">
             {activeView === 'hub' && (
               <div className="space-y-5">
+                {/* Quick QR Triage Action Bar */}
+                <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="w-12 h-12 rounded-xl bg-[#0B1B3A] text-[#C89B2B] flex items-center justify-center shrink-0">
+                      <QrCode size={24} />
+                    </div>
+                    <div className="min-w-0">
+                      <h2 className="text-sm sm:text-base font-extrabold text-[#0B1B3A]">
+                        {t(
+                          'ፈጣን የQR ስካን አገልግሎት (ታካሚ፣ መታወቂያ እና ባለሙያ)',
+                          'Instant QR Check-In & History Lookup'
+                        )}
+                      </h2>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        {t(
+                          'የታካሚ ካርድ፣ የፖሊስ መታወቂያ ወይም የባለሙያ ኮድ በቀጥታ በካሜራ ስካን ያድርጉ (Ctrl+K)',
+                          'Scan a Patient Medical Card, Police Digital ID, or Staff Attendance code from anywhere (Ctrl+K)'
+                        )}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setQuickScannerOpen(true)}
+                    className="min-h-[46px] px-5 py-2.5 rounded-xl bg-[#0B1B3A] hover:bg-[#132954] text-white text-xs font-extrabold flex items-center gap-2 whitespace-nowrap shrink-0"
+                  >
+                    <QrCode size={17} className="text-[#C89B2B]" />
+                    <span>{t('QR ስካነር ክፈት', 'Open QR Scanner')}</span>
+                  </button>
+                </div>
+
                 {/* Zero / Low Stock Warning Banner */}
                 {(zeroStockCount > 0 || lowStockCount > 0) && (
                   <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
@@ -978,7 +1033,9 @@ export function ClinicApp() {
                 assets={assets}
                 lang={lang}
                 mode="card_room"
+                initialPoliceId={preselectedPoliceIdForReg}
                 onCompleteAndDispatch={(patient) => {
+                  setPreselectedPoliceIdForReg('');
                   setPreselectedPatient(patient);
                   setActiveView('card_room');
                 }}
@@ -1162,6 +1219,27 @@ export function ClinicApp() {
             )}
           </main>
         </div>
+
+        <QuickQRScannerOverlay
+          open={quickScannerOpen}
+          onClose={() => setQuickScannerOpen(false)}
+          lang={lang}
+          patients={patients}
+          staffList={staffList}
+          onCheckInPatient={(patient) => {
+            setPreselectedPatient(patient);
+            setActiveView('card_room');
+          }}
+          onViewPatientHistory={(cardNumber) => {
+            setHistoryCardTarget(cardNumber);
+            setActiveView('history');
+          }}
+          onRegisterPoliceMember={(policeIdNumber) => {
+            setPreselectedPoliceIdForReg(policeIdNumber);
+            setActiveView('register');
+          }}
+          onOpenAttendancePage={() => setActiveView('attendance')}
+        />
       </div>
     </ClinicErrorBoundary>
   );
